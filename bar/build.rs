@@ -3,7 +3,7 @@
 fn main() {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let icon = std::path::Path::new(&env("CARGO_MANIFEST_DIR")).join("../installer/nyx.ico");
-    let version = env("CARGO_PKG_VERSION");
+    let version = std::env::var("NYX_APP_VERSION").unwrap_or_else(|_| env("CARGO_PKG_VERSION"));
     let mut nums = version.split(['.', '-', '+']).map(|n| n.parse::<u16>().unwrap_or(0));
     let (a, b, c) = (nums.next().unwrap_or(0), nums.next().unwrap_or(0), nums.next().unwrap_or(0));
     let rc = format!(
