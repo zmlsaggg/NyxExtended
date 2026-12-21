@@ -3,7 +3,7 @@
 fn main() {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let icon = std::path::Path::new(&env("CARGO_MANIFEST_DIR")).join("../installer/nyx.ico");
-    let version = env("CARGO_PKG_VERSION");
+    let version = std::env::var("NYX_APP_VERSION").unwrap_or_else(|_| env("CARGO_PKG_VERSION"));
     let mut nums = version.split(['.', '-', '+']).map(|n| n.parse::<u16>().unwrap_or(0));
     let (a, b, c) = (nums.next().unwrap_or(0), nums.next().unwrap_or(0), nums.next().unwrap_or(0));
     let rc = format!(
@@ -18,7 +18,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Ethan Dsouza (Kryzern)"
+      VALUE "CompanyName", "NyxExtended"
       VALUE "FileDescription", "Nyx"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "nyx"
@@ -39,4 +39,5 @@ END
     std::fs::write(&out, rc).expect("write resources.rc");
     embed_resource::compile(&out, embed_resource::NONE).manifest_optional().expect("compile resources");
     println!("cargo:rerun-if-changed=../installer/nyx.ico");
+    println!("cargo:rerun-if-env-changed=NYX_APP_VERSION");
 }
