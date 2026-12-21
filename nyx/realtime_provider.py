@@ -61,34 +61,46 @@ def build_session_update(provider: str, config: dict, *, model: str | None = Non
         "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"
     }:
         voice = picked
-    session = {
-        "type": "realtime",
-        "instructions": instruction,
-        "output_modalities": ["audio", "text"],
-        "audio": {
-            "input": {
-                "format": {"type": "audio/pcm", "rate": 24000},
-                "transcription": {"model": "whisper-1"},
-                "turn_detection": {
-                    "type": "server_vad",
-                    "silence_duration_ms": 600,
-                    "prefix_padding_ms": 320,
-                    "create_response": True,
-                    "interrupt_response": True,
+
+    if provider == "xai":
+        # xAI's Realtime schema places turn_detection beside audio, unlike OpenAI GA.
+        session = {
+            "voice": voice,
+            "instructions": instruction,
+            "turn_detection": {"type": "server_vad"},
+            "audio": {
+                "input": {"format": {"type": "audio/pcm", "rate": 24000}},
+                "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+            },
+        }
+    else:
+        session = {
+            "type": "realtime",
+            "instructions": instruction,
+            "output_modalities": ["audio", "text"],
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "transcription": {"model": "whisper-1"},
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "silence_duration_ms": 600,
+                        "prefix_padding_ms": 320,
+                        "create_response": True,
+                        "interrupt_response": True,
+                    },
+                },
+                "output": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "voice": voice,
                 },
             },
-            "output": {
-                "format": {"type": "audio/pcm"},
-                "voice": voice,
-            },
-        },
-    }
+        }
     tools = _declarations(config)
     if tools:
         session["tools"] = tools
         session["tool_choice"] = "auto"
     return {"type": "session.update", "session": session}
-
 
 def _pcm16_resample(data: bytes, source_rate: int, target_rate: int = 24000) -> bytes:
     if source_rate == target_rate or not data:
