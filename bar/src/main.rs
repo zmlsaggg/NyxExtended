@@ -849,13 +849,11 @@ impl App {
             let mut sh = self.shared.lock().unwrap();
             if sh.voice_on {
                 let clean = goal.replace('\r', " ").replace('\n', " ");
-                let mut queued = false;
-                if let Some(ch) = sh.proc.as_mut() {
-                    if let Some(stdin) = ch.stdin.as_mut() {
-                        queued = writeln!(stdin, "text {}", clean).and_then(|_| stdin.flush()).is_err();
-                    } else { queued = true; }
-                } else { queued = true; }
-                if queued { sh.pending_text.push(clean.clone()); }
+                let sent = sh.proc.as_mut()
+                    .and_then(|ch| ch.stdin.as_mut())
+                    .map(|stdin| writeln!(stdin, "text {}", clean).and_then(|_| stdin.flush()).is_ok())
+                    .unwrap_or(false);
+                if !sent { sh.pending_text.push(clean.clone()); }
                 sh.transcript = clean;
                 sh.transcript_at = Instant::now();
                 sh.caption.clear();
