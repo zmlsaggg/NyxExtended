@@ -222,6 +222,8 @@ class MicSource:
         self.onsets = 0
         self._task: asyncio.Task | None = None
         self.ducker: MediaDucker | None = None
+        self._text_active = False
+        self._text_cancel = threading.Event()
 
     # A pause inside one spoken instruction ("...United States. Then submit it.") makes a
     # new onset too. Only speech after a real silence counts as cutting in; otherwise the
@@ -269,6 +271,10 @@ class MicSource:
             if onset:
                 self.onsets += 1
                 self._barge_until = now + 2.5    # the user is talking over it: let them through
+            text_active = self._text_active
+            if text_active and (onset or self.detector._speaking):
+                # A real voice barge-in cancels the queued synthetic utterance.
+                self._text_cancel.set()
         if self.ducker is not None and (onset or self.detector._speaking):
             self.ducker.poke(self.ducker.HOLD_S)
         if onset and getattr(self, "_speaker", None) is not None:
@@ -276,6 +282,10 @@ class MicSource:
             # user (or Live's own interrupt) confirm it and stop it; a cough, a key or a stray
             # "mm" lets it carry on at full volume (12-18: it cut itself off mid-sentence).
             self._speaker.duck()
+        # While text is being spoken into Live, drop room noise from the physical mic. A
+        # detected human voice takes priority and cancels the synthetic utterance above.
+        if text_active and not (onset or self.detector._speaking):
+            return
         # Without echo cancelling: while it is speaking the mic hears its own voice, so send
         # silence unless the user has started talking over it.
         if (self.aec is None and now < getattr(self, "_speaking_until", 0.0)
@@ -285,6 +295,57 @@ class MicSource:
             self.loop.call_soon_threadsafe(self._enqueue, data)
         except RuntimeError:
             pass
+
+    async def inject_pcm(self, pcm: bytes) -> int:
+        """Stream synthesized 16 kHz PCM through the same Live microphone input, in real time.
+
+        No Windows virtual audio device is created. Physical microphone speech can still barge
+        in and cancel this utterance; background room noise is suppressed while it is injected.
+        """
+        pcm = bytes(pcm[:len(pcm) - (len(pcm) % 2)])
+        if not pcm:
+            return 0
+        with self.lock:
+            self._text_cancel.clear()
+            self._text_active = True
+            self._barge_until = time.monotonic() + 2.5
+        if self._on_onset is not None:
+            try:
+                self._on_onset()
+            except Exception:
+                pass
+        speaker = getattr(self, "_speaker", None)
+        if speaker is not None:
+            speaker.duck()
+        sent = 0
+        block_bytes = BLOCK * 2
+        try:
+            for offset in range(0, len(pcm), block_bytes):
+                if self._text_cancel.is_set():
+                    break
+                self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\\0"))
+                sent += 1
+                await asyncio.sleep(BLOCK / RATE)
+        finally:
+            with self.lock:
+                self._text_active = False
+        return sent
+
+    async def inject_text(self, text: str) -> int:
+        """Use Windows' built-in System.Speech voice, then feed its PCM into the Live session."""
+        text = str(text).strip()
+        if not text:
+            return 0
+        import tempfile
+
+        def render() -> bytes:
+            with tempfile.TemporaryDirectory(prefix="nyx-live-text-") as directory:
+                path = Path(directory) / "typed-input.wav"
+                synthesize(text[:12000], path)
+                return load_wav_16k(path)
+
+        pcm = await asyncio.to_thread(render)
+        return await self.inject_pcm(pcm)
 
     def start(self) -> None:
         import time as _t
