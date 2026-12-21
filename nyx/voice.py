@@ -312,6 +312,14 @@ class MicSource:
             return 0
         await self._pump_ready.wait()
         async with self._text_send_lock:
+            speaker = getattr(self, "_speaker", None)
+            if speaker is not None:
+                speaker.duck()
+            if self._on_onset is not None:
+                try:
+                    self._on_onset()
+                except Exception:
+                    pass
             # Let a voice utterance already in progress finish before mixing in synthetic speech.
             for _ in range(20):
                 with self.lock:
@@ -324,14 +332,6 @@ class MicSource:
                 self._text_active = True
                 self._text_started_at = time.monotonic()
                 self._barge_until = self._text_started_at + 2.5
-            if self._on_onset is not None:
-                try:
-                    self._on_onset()
-                except Exception:
-                    pass
-            speaker = getattr(self, "_speaker", None)
-            if speaker is not None:
-                speaker.duck()
             sent = 0
             block_bytes = BLOCK * 2
             try:
