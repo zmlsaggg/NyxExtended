@@ -8394,8 +8394,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                                         try:
                                             await source.inject_text(text)
                                         except Exception as exc:
-                                            print(f"[text-voice] synthesis/injection failed: {exc!r}",
-                                                  file=sys.stderr, flush=True)
+                                            if isinstance(overlay, StdoutStatus):
+                                                overlay.show("working", f"Typed speech failed: {str(exc)[:180]}")
                                     asyncio.create_task(_inject())
                                 try:
                                     loop.call_soon_threadsafe(_schedule)
