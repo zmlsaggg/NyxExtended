@@ -224,6 +224,7 @@ class MicSource:
         self.ducker: MediaDucker | None = None
         self._text_active = False
         self._text_cancel = threading.Event()
+        self._text_send_lock = asyncio.Lock()
 
     # A pause inside one spoken instruction ("...United States. Then submit it.") makes a
     # new onset too. Only speech after a real silence counts as cutting in; otherwise the
@@ -305,31 +306,32 @@ class MicSource:
         pcm = bytes(pcm[:len(pcm) - (len(pcm) % 2)])
         if not pcm:
             return 0
-        with self.lock:
-            self._text_cancel.clear()
-            self._text_active = True
-            self._barge_until = time.monotonic() + 2.5
-        if self._on_onset is not None:
-            try:
-                self._on_onset()
-            except Exception:
-                pass
-        speaker = getattr(self, "_speaker", None)
-        if speaker is not None:
-            speaker.duck()
-        sent = 0
-        block_bytes = BLOCK * 2
-        try:
-            for offset in range(0, len(pcm), block_bytes):
-                if self._text_cancel.is_set():
-                    break
-                self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\\0"))
-                sent += 1
-                await asyncio.sleep(BLOCK / RATE)
-        finally:
+        async with self._text_send_lock:
             with self.lock:
-                self._text_active = False
-        return sent
+                self._text_cancel.clear()
+                self._text_active = True
+                self._barge_until = time.monotonic() + 2.5
+            if self._on_onset is not None:
+                try:
+                    self._on_onset()
+                except Exception:
+                    pass
+            speaker = getattr(self, "_speaker", None)
+            if speaker is not None:
+                speaker.duck()
+            sent = 0
+            block_bytes = BLOCK * 2
+            try:
+                for offset in range(0, len(pcm), block_bytes):
+                    if self._text_cancel.is_set():
+                        break
+                    self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\\0"))
+                    sent += 1
+                    await asyncio.sleep(BLOCK / RATE)
+            finally:
+                with self.lock:
+                    self._text_active = False
+            return sent
 
     async def inject_text(self, text: str) -> int:
         """Use Windows' built-in System.Speech voice, then feed its PCM into the Live session."""
