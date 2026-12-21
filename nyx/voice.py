@@ -225,6 +225,7 @@ class MicSource:
         self._text_active = False
         self._text_cancel = threading.Event()
         self._text_send_lock = asyncio.Lock()
+        self._pump_ready = asyncio.Event()
 
     # A pause inside one spoken instruction ("...United States. Then submit it.") makes a
     # new onset too. Only speech after a real silence counts as cutting in; otherwise the
@@ -306,6 +307,7 @@ class MicSource:
         pcm = bytes(pcm[:len(pcm) - (len(pcm) % 2)])
         if not pcm:
             return 0
+        await self._pump_ready.wait()
         async with self._text_send_lock:
             with self.lock:
                 self._text_cancel.clear()
@@ -325,6 +327,8 @@ class MicSource:
                 for offset in range(0, len(pcm), block_bytes):
                     if self._text_cancel.is_set():
                         break
+                    if speaker is not None:
+                        speaker.duck()
                     self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\\0"))
                     sent += 1
                     await asyncio.sleep(BLOCK / RATE)
@@ -418,6 +422,7 @@ class MicSource:
             for data in held[start:]:
                 await session.send_realtime_input(audio={"data": data, "mime_type": f"audio/pcm;rate={RATE}"})
                 await asyncio.sleep(BLOCK / RATE / 3)
+        self._pump_ready.set()
         import collections
         import time as _t2
         self.sent_log = collections.deque(maxlen=600)          # (monotonic, block): the last 12 s
@@ -710,14 +715,18 @@ def synthesize(text: str, path: str | Path, rate: int = 0) -> Path:
     """Windows' built-in speech synthesizer to a 16 kHz WAV: a test voice, no microphone."""
     import subprocess
     path = Path(path)
+    safe_path = str(path).replace("'", "''")
+    culture = "ru-RU" if any("\\u0400" <= ch <= "\\u04ff" for ch in text) else "en-US"
     ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
           f"$s.Rate = {int(rate)}; "
+          "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $env:SLIP_LANG } | Select-Object -First 1; "
+          "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
           "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, "
           "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
-          f"$s.SetOutputToWaveFile('{path}', $f); $s.Speak($env:SLIP_SAY); $s.Dispose()")
+          f"$s.SetOutputToWaveFile('{safe_path}', $f); $s.Speak($env:SLIP_SAY); $s.Dispose()")
     import os
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, timeout=60,
-                   env={**os.environ, "SLIP_SAY": text}, creationflags=0x08000000)
+                   env={**os.environ, "SLIP_SAY": text, "SLIP_LANG": culture}, creationflags=0x08000000)
     return path
 
 
