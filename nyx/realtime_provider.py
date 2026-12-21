@@ -124,6 +124,8 @@ class RealtimeSession:
         self.reader = asyncio.create_task(self._read())
         self.closed = False
         self._response_has_tool_call = False
+        self._pending_tool_calls = []
+        self._last_input_transcript = ""
 
     @classmethod
     async def open(cls, provider: str, api_key: str, config: dict, *, model: str | None = None):
@@ -154,11 +156,21 @@ class RealtimeSession:
                     err = event.get("error") or {}
                     await self.queue.put(RuntimeError(err.get("message") or "Realtime provider error"))
                 elif kind == "input_audio_buffer.speech_started":
+                    self._last_input_transcript = ""
                     await self.queue.put(SimpleNamespace(
                         server_content=SimpleNamespace(interrupted=True), data=None, tool_call=None))
-                elif kind == "conversation.item.input_audio_transcription.completed":
-                    text = event.get("transcript") or ""
-                    await self.queue.put(SimpleNamespace(
+                elif kind in ("conversation.item.input_audio_transcription.completed",
+                               "conversation.item.input_audio_transcription.updated"):
+                    transcript = event.get("transcript") or ""
+                    if kind.endswith(".updated"):
+                        previous = self._last_input_transcript
+                        text = transcript[len(previous):] if transcript.startswith(previous) else transcript
+                        self._last_input_transcript = transcript
+                    else:
+                        text = transcript
+                        self._last_input_transcript = ""
+                    if text:
+                        await self.queue.put(SimpleNamespace(
                         server_content=SimpleNamespace(
                             input_transcription=SimpleNamespace(text=text),
                             output_transcription=None, interrupted=False, turn_complete=False),
@@ -188,13 +200,16 @@ class RealtimeSession:
                         name=event.get("name") or "",
                         args=args,
                     )
-                    await self.queue.put(SimpleNamespace(
-                        server_content=None, data=None,
-                        tool_call=SimpleNamespace(function_calls=[call])))
+                    self._pending_tool_calls.append(call)
                 elif kind == "response.done":
                     has_tool_call = self._response_has_tool_call
                     self._response_has_tool_call = False
-                    if not has_tool_call:
+                    if has_tool_call:
+                        calls, self._pending_tool_calls = self._pending_tool_calls, []
+                        await self.queue.put(SimpleNamespace(
+                            server_content=None, data=None,
+                            tool_call=SimpleNamespace(function_calls=calls)))
+                    else:
                         await self.queue.put(SimpleNamespace(
                             server_content=SimpleNamespace(
                                 input_transcription=None, output_transcription=None,
