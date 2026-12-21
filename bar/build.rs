@@ -18,7 +18,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Ethan Dsouza (Kryzern)"
+      VALUE "CompanyName", "NyxExtended"
       VALUE "FileDescription", "Nyx"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "nyx"
@@ -39,4 +39,5 @@ END
     std::fs::write(&out, rc).expect("write resources.rc");
     embed_resource::compile(&out, embed_resource::NONE).manifest_optional().expect("compile resources");
     println!("cargo:rerun-if-changed=../installer/nyx.ico");
+    println!("cargo:rerun-if-env-changed=NYX_APP_VERSION");
 }
