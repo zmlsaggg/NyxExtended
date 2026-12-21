@@ -54,6 +54,31 @@ class VoiceTests(unittest.TestCase):
         self.assertTrue(all(x["mime_type"] == "audio/pcm;rate=16000" for x in sent))
         self.assertEqual(b"".join(x["data"] for x in sent), pcm)
 
+    def test_typed_text_uses_windows_synth_and_enters_live_stream(self):
+        async def go():
+            sent = []
+            mic = MicSource()
+            class S:
+                async def send_realtime_input(self, audio):
+                    sent.append(audio)
+            pump = asyncio.create_task(mic.pump(S()))
+            await asyncio.sleep(0)
+            pcm = np.full(RATE // 10, 2500, dtype=np.int16).tobytes()
+            with mock.patch("voice.synthesize") as synth, mock.patch("voice.load_wav_16k", return_value=pcm):
+                blocks = await mic.inject_text("Hello from Nyx")
+            await asyncio.sleep(0.02)
+            pump.cancel()
+            try:
+                await pump
+            except asyncio.CancelledError:
+                pass
+            return synth.call_args, blocks, sent
+        call, blocks, sent = asyncio.run(go())
+        self.assertEqual(call.args[0], "Hello from Nyx")
+        self.assertEqual(blocks, 5)
+        self.assertEqual(len(sent), 5)
+        self.assertTrue(all(x["mime_type"] == "audio/pcm;rate=16000" for x in sent))
+
     def test_script_plays_in_real_time_and_fires_onsets(self):
         async def go():
             with tempfile.TemporaryDirectory() as d:
