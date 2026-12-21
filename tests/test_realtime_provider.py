@@ -31,6 +31,8 @@ class RealtimeProviderTests(unittest.TestCase):
         event = rp.build_session_update("xai", {"system_instruction": "Hi"})
         self.assertEqual(rp.PROVIDERS["xai"]["model"], "grok-voice-latest")
         self.assertEqual(event["session"]["audio"]["output"]["voice"], "eve")
+        self.assertEqual(event["session"]["turn_detection"]["type"], "server_vad")
+        self.assertNotIn("turn_detection", event["session"]["audio"]["input"])
 
     def test_audio_resampling_preserves_pcm16(self):
         import numpy as np
