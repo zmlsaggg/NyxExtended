@@ -72,11 +72,15 @@ end;
 
 procedure InitializeWizard;
 begin
-  KeyPage := CreateInputQueryPage(wpSelectDir, 'Your Gemini API key',
-    'Nyx runs on Gemini Live. The key is free, and Nyx stays inside the free tier.',
-    'Get a key at aistudio.google.com/apikey and paste it below. It''s kept in Windows Credential Manager, never in a file.' + #13#10 + #13#10 +
-    'Already set one up? Leave this empty.');
+  KeyPage := CreateInputQueryPage(wpSelectDir, 'Voice AI provider keys',
+    'Nyx supports Gemini Live, OpenAI Realtime and Grok Voice. You can choose the active provider later in /settings.',
+    'All keys are optional. Leave any or all fields empty and add keys later in Nyx /settings. Keys are stored in Windows Credential Manager, never in a settings file.' + #13#10 + #13#10 +
+    'Gemini: aistudio.google.com/apikey' + #13#10 +
+    'OpenAI: platform.openai.com/api-keys' + #13#10 +
+    'xAI: console.x.ai');
   KeyPage.Add('Gemini API key:', True);
+  KeyPage.Add('OpenAI API key:', True);
+  KeyPage.Add('xAI API key:', True);
 
   PermPage := CreateInputOptionPage(KeyPage.ID, 'Sending, deleting and paying',
     'What should Nyx do before it sends a message, deletes something or pays?',
@@ -151,13 +155,19 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
-  Key: String;
+  Key, OpenAIKey, XAIKey: String;
 begin
   if CurStep = ssPostInstall then
   begin
     Key := Trim(KeyPage.Values[0]);
+    OpenAIKey := Trim(KeyPage.Values[1]);
+    XAIKey := Trim(KeyPage.Values[2]);
     if Key <> '' then
-      Exec(ExpandConstant('{sys}\cmdkey.exe'), '/generic:Nyx/Gemini /user:gemini /pass:"' + Key + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Exec(ExpandConstant('{sys}\cmdkey.exe'), '/generic:Nyx/Gemini /user:nyx /pass:"' + Key + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if OpenAIKey <> '' then
+      Exec(ExpandConstant('{sys}\cmdkey.exe'), '/generic:Nyx/OpenAI /user:nyx /pass:"' + OpenAIKey + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if XAIKey <> '' then
+      Exec(ExpandConstant('{sys}\cmdkey.exe'), '/generic:Nyx/xAI /user:nyx /pass:"' + XAIKey + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
     SavePermission;
   end;
 end;
