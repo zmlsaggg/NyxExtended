@@ -600,6 +600,8 @@ async def live(desk, args):
     fast = (args.chat and desk.execute and not args.no_screen and model == "gemini-4-live"
             and not args.standard_feedback)
     if args.v2:
+        if model_policy.selected_provider() != "google":
+            raise SystemExit("The experimental V2 path currently supports Gemini Live only; switch Voice AI in /settings.")
         from v2_live_adapter import v2_live_config
         config = v2_live_config(low_resolution=args.low_resolution)
     else:
