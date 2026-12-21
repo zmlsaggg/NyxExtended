@@ -69,7 +69,8 @@ def build_session_update(provider: str, config: dict, *, model: str | None = Non
             "instructions": instruction,
             "turn_detection": {"type": "server_vad"},
             "audio": {
-                "input": {"format": {"type": "audio/pcm", "rate": 24000}, "transcription": {}},
+                "input": {"format": {"type": "audio/pcm", "rate": 24000},
+                          "transcription": {"model": "grok-transcribe"}},
                 "output": {"format": {"type": "audio/pcm", "rate": 24000}},
             },
         }
