@@ -226,14 +226,19 @@ class RealtimeSession:
                     "detail": "high",
                 }]},
             })
-            await self._send({"type": "response.create"})
 
     async def send_client_content(self, **kwargs):
         turns = kwargs.get("turns") or {}
         parts = _get(turns, "parts", []) or []
         text = " ".join(str(_get(part, "text", "")) for part in parts if _get(part, "text"))
         if text:
-            await self.send_realtime_input(text=text)
+            await self._send({
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": text}]},
+            })
+            if kwargs.get("turn_complete", True):
+                await self._send({"type": "response.create"})
 
     async def send_tool_response(self, **kwargs):
         for result in kwargs.get("function_responses") or []:
