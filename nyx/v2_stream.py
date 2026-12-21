@@ -8437,6 +8437,14 @@ async def _run_cli(args: argparse.Namespace) -> int:
                         overlay = None
                     break
               except Exception as e:                       # noqa: BLE001
+                if "API key is missing" in str(e):
+                    message = str(e)
+                    if args.status_stdout:
+                        print("@@status " + json.dumps({"state": "stopped", "caption": message}), flush=True)
+                        print(json.dumps({"status": "error", "answer": message}), flush=True)
+                    else:
+                        print(message, file=sys.stderr, flush=True)
+                    return 2
                 if attempt >= 3 or not transient_server_error(e):
                     raise
                 a = locals().get("agent")
