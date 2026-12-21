@@ -69,7 +69,7 @@ def build_session_update(provider: str, config: dict, *, model: str | None = Non
             "instructions": instruction,
             "turn_detection": {"type": "server_vad"},
             "audio": {
-                "input": {"format": {"type": "audio/pcm", "rate": 24000}},
+                "input": {"format": {"type": "audio/pcm", "rate": 24000}, "transcription": {}},
                 "output": {"format": {"type": "audio/pcm", "rate": 24000}},
             },
         }
@@ -163,7 +163,7 @@ class RealtimeSession:
                             input_transcription=SimpleNamespace(text=text),
                             output_transcription=None, interrupted=False, turn_complete=False),
                         data=None, tool_call=None))
-                elif kind in ("response.output_audio_transcript.delta", "response.audio_transcript.delta"):
+                elif kind in ("response.output_audio_transcript.delta", "response.audio_transcript.delta", "response.output_text.delta"):
                     text = event.get("delta") or ""
                     if text:
                         await self.queue.put(SimpleNamespace(
