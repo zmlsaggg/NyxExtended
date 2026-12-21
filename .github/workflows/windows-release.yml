@@ -1,0 +1,93 @@
+name: Windows build and tagged releases
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows x64 installer
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+        shell: pwsh
+
+      - name: Resolve package version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $value = $env:GITHUB_REF_NAME.Substring(1)
+            if ($value -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+              throw "Release tags must look like v1.2.3 or v1.2.3-rc.1; received $env:GITHUB_REF_NAME"
+            }
+          } else {
+            $value = "0.0.$env:GITHUB_RUN_NUMBER"
+          }
+          "value=$value" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          Write-Host "Building Nyx version $value"
+
+      - name: Build self-contained installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          & .\installer\build.ps1 -Version $env:APP_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Nyx installer build failed" }
+
+      - name: Run voice and Live-audio tests
+        shell: pwsh
+        run: |
+          $python = Resolve-Path ".\installer\build\Nyx\python\python.exe"
+          & $python -m unittest discover -s tests -p "test_voice.py"
+          if ($LASTEXITCODE -ne 0) { throw "Voice tests failed" }
+
+      - name: Upload installer from this code change
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Nyx-${{ steps.version.outputs.value }}-x64-setup
+          path: dist/Nyx-${{ steps.version.outputs.value }}-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release for version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3.0.6
+        with:
+          name: Nyx ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          make_latest: true
+          files: dist/Nyx-${{ steps.version.outputs.value }}-x64-setup.exe
