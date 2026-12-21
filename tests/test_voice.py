@@ -28,6 +28,32 @@ class VoiceTests(unittest.TestCase):
             _tone(p, 1.0)
             self.assertAlmostEqual(len(load_wav_16k(p)) / 2 / RATE, 1.0, places=2)
 
+    def test_text_pcm_is_injected_as_live_microphone_audio(self):
+        async def go():
+            hits = []
+            sent = []
+            mic = MicSource(lambda: hits.append("typed"))
+            class S:
+                async def send_realtime_input(self, audio):
+                    sent.append(audio)
+            pump = asyncio.create_task(mic.pump(S()))
+            await asyncio.sleep(0)
+            pcm = np.full(RATE // 10, 4200, dtype=np.int16).tobytes()
+            blocks = await mic.inject_pcm(pcm)
+            await asyncio.sleep(0.03)
+            pump.cancel()
+            try:
+                await pump
+            except asyncio.CancelledError:
+                pass
+            return hits, sent, blocks, pcm
+        hits, sent, blocks, pcm = asyncio.run(go())
+        self.assertEqual(hits, ["typed"])
+        self.assertEqual(blocks, 5)
+        self.assertEqual(len(sent), 5)
+        self.assertTrue(all(x["mime_type"] == "audio/pcm;rate=16000" for x in sent))
+        self.assertEqual(b"".join(x["data"] for x in sent), pcm)
+
     def test_script_plays_in_real_time_and_fires_onsets(self):
         async def go():
             with tempfile.TemporaryDirectory() as d:
