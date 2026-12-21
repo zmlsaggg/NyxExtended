@@ -26,6 +26,7 @@ class RealtimeProviderTests(unittest.TestCase):
         self.assertEqual(session["audio"]["output"]["voice"], "cedar")
         self.assertEqual(session["tools"][0]["name"], "act")
         self.assertEqual(session["tools"][0]["type"], "function")
+        self.assertEqual(session["audio"]["input"]["transcription"]["model"], "gpt-realtime-whisper")
 
     def test_xai_defaults_to_eve_and_grok_voice(self):
         event = rp.build_session_update("xai", {"system_instruction": "Hi"})
