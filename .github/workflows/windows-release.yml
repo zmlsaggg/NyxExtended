@@ -14,10 +14,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: windows-package-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build-windows:
     name: Build Windows x64 installer
