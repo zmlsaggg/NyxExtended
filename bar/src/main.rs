@@ -208,7 +208,7 @@ struct App {
     editing_key: Option<usize>,
     key_saved: [bool; 5],
     brain: String,
-    voice_provider: String,                            // "" = Gemini Live, or a keyed brain from brains.json
+    voice_provider: String,                            // selected speech-to-speech provider
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
     orb_skin: String,
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
