@@ -840,6 +840,7 @@ impl App {
             return;
         }
         if goal.is_empty() {
+            self.settings = None;
             self.editing = false;
             if !self.shared.lock().unwrap().voice_on { self.drop_warm(); }
             self.give_back_focus();
