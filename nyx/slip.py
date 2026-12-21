@@ -590,7 +590,6 @@ async def live_v2(session, desk, args):
 
 
 async def live(desk, args):
-    from google import genai
 
     model = model_policy.LIVE if args.model is None else args.model
     purpose = "chat" if args.chat else "voice"
@@ -598,9 +597,6 @@ async def live(desk, args):
         model_policy.authorize(model, purpose)
     except PermissionError as exc:
         raise SystemExit(str(exc)) from None
-    key = gemini_key()
-    if not key.strip():
-        raise SystemExit("No key supplied")
     fast = (args.chat and desk.execute and not args.no_screen and model == "gemini-4-live"
             and not args.standard_feedback)
     if args.v2:
@@ -610,8 +606,7 @@ async def live(desk, args):
         config = live_config(fast)
         if args.low_resolution:
             config = {**config, "media_resolution": "MEDIA_RESOLUTION_LOW"}
-    async with genai.Client(api_key=key.strip()).aio as client:
-        async with model_policy.connect(client, purpose, config, model=model) as session:
+    async with model_policy.connect_selected(config, model=model, purpose=purpose) as session:
             log("Connected:", model, "|", "Screen OFF" if args.no_screen else
                 f"Screen ON {v2_display_rect(desk)}" if args.v2 else "Primary screen ON")
             if args.v2:
