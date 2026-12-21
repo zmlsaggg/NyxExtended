@@ -8047,6 +8047,9 @@ class StdoutStatus:
         import threading
 
         self.on_mute = None
+        self._text_handler = None
+        self._text_lock = threading.Lock()
+        self._pending_text: list[str] = []
 
         def watch():
             for line in sys.stdin:
@@ -8055,7 +8058,28 @@ class StdoutStatus:
                     on_stop()
                 elif cmd in ("mute", "unmute") and self.on_mute is not None:
                     self.on_mute(cmd == "mute")
+                elif cmd.startswith("text "):
+                    text = cmd[5:].strip()
+                    if not text:
+                        continue
+                    with self._text_lock:
+                        handler = self._text_handler
+                        if handler is None:
+                            self._pending_text.append(text)
+                    if handler is not None:
+                        handler(text)
         threading.Thread(target=watch, daemon=True).start()
+
+    def set_text_handler(self, handler) -> None:
+        """Attach/detach the active Live mic and drain text queued during connection setup."""
+        with self._text_lock:
+            self._text_handler = handler
+            pending = list(self._pending_text) if handler is not None else []
+            if handler is not None:
+                self._pending_text.clear()
+        if handler is not None:
+            for text in pending:
+                handler(text)
 
     def show(self, state: str | None = None, caption: str | None = None) -> None:
         msg = {k: v for k, v in (("state", state), ("caption", caption)) if v is not None}
@@ -8361,6 +8385,24 @@ async def _run_cli(args: argparse.Namespace) -> int:
                             mic = MicSource(onset, script=script)
                             mic.start()
                         agent._mic = mic
+                        if isinstance(overlay, StdoutStatus):
+                            loop = asyncio.get_running_loop()
+
+                            def _send_typed_text(text: str, source=mic) -> None:
+                                def _schedule() -> None:
+                                    async def _inject() -> None:
+                                        try:
+                                            await source.inject_text(text)
+                                        except Exception as exc:
+                                            print(f"[text-voice] synthesis/injection failed: {exc!r}",
+                                                  file=sys.stderr, flush=True)
+                                    asyncio.create_task(_inject())
+                                try:
+                                    loop.call_soon_threadsafe(_schedule)
+                                except RuntimeError:
+                                    pass
+
+                            overlay.set_text_handler(_send_typed_text)
                         speaker = Speaker(mic) if args.speak else None
                         if speaker is not None:
                             speaker.muted = _silent_setting()
@@ -8374,6 +8416,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                                                   expect_text=args.expect_text, persistent=voice,
                                                   mic=mic, speaker=speaker)
                     finally:
+                        if isinstance(overlay, StdoutStatus):
+                            overlay.set_text_handler(None)
                         if mic is not None:
                             mic.close()
                         if speaker is not None:
