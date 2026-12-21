@@ -28,6 +28,16 @@ class RealtimeProviderTests(unittest.TestCase):
         self.assertEqual(session["tools"][0]["type"], "function")
         self.assertEqual(session["audio"]["input"]["transcription"]["model"], "gpt-realtime-whisper")
 
+    def test_google_schema_types_are_normalized(self):
+        schema = {"type": "OBJECT", "properties": {
+            "actions": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "enabled": {"type": "BOOLEAN"},
+        }}
+        normalized = rp._openai_schema(schema)
+        self.assertEqual(normalized["type"], "object")
+        self.assertEqual(normalized["properties"]["actions"]["items"]["type"], "string")
+        self.assertEqual(normalized["properties"]["enabled"]["type"], "boolean")
+
     def test_xai_defaults_to_eve_and_grok_voice(self):
         event = rp.build_session_update("xai", {"system_instruction": "Hi"})
         self.assertEqual(rp.PROVIDERS["xai"]["model"], "grok-voice-latest")
