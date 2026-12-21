@@ -36,6 +36,21 @@ def _get(obj, key, default=None):
     return getattr(obj, key, default)
 
 
+def _openai_schema(value):
+    """Google GenAI uses uppercase schema types; OpenAI Realtime expects JSON Schema."""
+    if isinstance(value, list):
+        return [_openai_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for key, item in value.items():
+        if key == "type" and isinstance(item, str):
+            out[key] = item.lower()
+        else:
+            out[key] = _openai_schema(item)
+    return out
+
+
 def _declarations(config):
     tools = []
     for group in config.get("tools") or []:
@@ -44,7 +59,7 @@ def _declarations(config):
                 "type": "function",
                 "name": decl["name"],
                 "description": decl.get("description", ""),
-                "parameters": decl.get("parameters") or {"type": "object", "properties": {}},
+                "parameters": _openai_schema(decl.get("parameters") or {"type": "object", "properties": {}}),
             })
     return tools
 
