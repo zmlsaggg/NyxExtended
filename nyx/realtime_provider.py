@@ -78,11 +78,11 @@ def build_session_update(provider: str, config: dict, *, model: str | None = Non
         session = {
             "type": "realtime",
             "instructions": instruction,
-            "output_modalities": ["audio", "text"],
+            "output_modalities": ["audio"],
             "audio": {
                 "input": {
                     "format": {"type": "audio/pcm", "rate": 24000},
-                    "transcription": {"model": "whisper-1"},
+                    "transcription": {"model": "gpt-realtime-whisper"},
                     "turn_detection": {
                         "type": "server_vad",
                         "silence_duration_ms": 600,
