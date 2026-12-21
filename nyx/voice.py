@@ -340,7 +340,7 @@ class MicSource:
                         break
                     if speaker is not None:
                         speaker.duck()
-                    self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\\0"))
+                    self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\0"))
                     sent += 1
                     await asyncio.sleep(BLOCK / RATE)
             finally:

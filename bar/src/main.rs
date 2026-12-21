@@ -155,6 +155,7 @@ const KEY_SLOTS: &[(&str, &str, &str)] = &[
     ("OpenAI key", "Nyx/OpenAI", "OPENAI_API_KEY"),
     ("Fireworks key", "Nyx/Fireworks", "FIREWORKS_API_KEY"),
     ("OpenRouter key", "Nyx/OpenRouter", "OPENROUTER_API_KEY"),
+    ("xAI key", "Nyx/xAI", "XAI_API_KEY"),
 ];
 
 fn has_cred(target: &str, env_var: &str) -> bool {
@@ -205,8 +206,9 @@ struct App {
     settings_rows: Vec<(Rect, u8, String)>,   // (row rect, kind, "" = next / "<" = previous)
     settings_scroll: usize,
     editing_key: Option<usize>,
-    key_saved: [bool; 4],
-    brain: String,                            // "" = Gemini Live, or a keyed brain from brains.json
+    key_saved: [bool; 5],
+    brain: String,
+    voice_provider: String,                            // selected speech-to-speech provider
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
     orb_skin: String,
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
@@ -756,6 +758,8 @@ impl App {
         self.settings_scroll = 0;
         self.editing_key = None;
         self.brain = get("brain");
+        self.voice_provider = get("voice_provider");
+        if self.voice_provider.is_empty() { self.voice_provider = "Gemini Live".to_string(); }
         self.perms = perms_label(&get("permissions")).to_string();
         self.refresh_devices();
         self.refresh_key_status();
@@ -791,9 +795,11 @@ impl App {
             0 => (mics, st.2.clone()), 1 => (spk, st.3.clone()),
             2 => (voices, st.4.clone()), 3 => (brains, self.brain.clone()),
             4 => (vec!["Never".to_string(), "Go ahead".to_string(), "Bypass".to_string()], self.perms.clone()),
-            5 => (skins, st.5.clone()), _ => return,
+            5 => (skins, st.5.clone()),
+            6 => (vec!["Gemini Live".to_string(), "OpenAI Realtime".to_string(), "Grok Voice".to_string()], self.voice_provider.clone()),
+            _ => return,
         };
-        let mut all = if kind == 5 { Vec::new() } else { vec![String::new()] };
+        let mut all = if kind == 5 || kind == 6 { Vec::new() } else { vec![String::new()] };
         all.extend(list);
         let i = all.iter().position(|x| *x == cur).unwrap_or(0);
         let n = all.len();
@@ -807,7 +813,8 @@ impl App {
             match kind {
                 0 => st.2 = name, 1 => st.3 = name, 2 => st.4 = name,
                 3 => self.brain = name, 4 => self.perms = name,
-                5 => { st.5 = name.clone(); self.orb_skin = name; }, _ => return,
+                5 => { st.5 = name.clone(); self.orb_skin = name; },
+                6 => self.voice_provider = name, _ => return,
             }
             // Merge into the file so keys the agent or other tools keep there survive.
             let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
@@ -818,6 +825,7 @@ impl App {
             v["voice"] = st.4.clone().into();
             v["orb_skin"] = st.5.clone().into();
             v["brain"] = self.brain.clone().into();
+            v["voice_provider"] = self.voice_provider.clone().into();
             v["permissions"] = (match self.perms.as_str() { "Never" => "never", "Go ahead" => "auto", "Bypass" => "bypass", _ => "ask" }).into();
             let _ = std::fs::write(self.settings_path(), serde_json::to_string_pretty(&v).unwrap_or_default());
         }
@@ -1206,6 +1214,7 @@ impl App {
                 (0u8, "Microphone", if mic.is_empty() { "Windows default".into() } else { mic.clone() }, false),
                 (1u8, "Speaker", if sp.is_empty() { "Windows default".into() } else { sp.clone() }, false),
                 (2u8, "Voice", if vo.is_empty() { "Default voice".into() } else { vo.clone() }, false),
+                (6u8, "Voice AI", if self.voice_provider.is_empty() { "Gemini Live".into() } else { self.voice_provider.clone() }, false),
                 (3u8, "Brain", if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
                 (4u8, "Permissions", if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
                 (5u8, "Orb skin", skin.clone(), false),
@@ -1618,7 +1627,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let max_scroll = (6 + KEY_SLOTS.len()).saturating_sub(5);
+                let max_scroll = (7 + KEY_SLOTS.len()).saturating_sub(5);
                 if delta < 0 {
                     app.settings_scroll = (app.settings_scroll + 1).min(max_scroll);
                 } else if delta > 0 {
@@ -1880,8 +1889,13 @@ fn main() -> windows::core::Result<()> {
             settings: None,
             settings_scroll: 0,
             editing_key: None,
-            key_saved: [false; 4],
+            key_saved: [false; 5],
             brain: String::new(),
+            voice_provider: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("voice_provider").and_then(|x| x.as_str()).map(str::to_string))
+                .filter(|s| ["Gemini Live", "OpenAI Realtime", "Grok Voice"].contains(&s.as_str()))
+                .unwrap_or_else(|| "Gemini Live".to_string()),
             perms: String::new(),
             orb_skin: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())

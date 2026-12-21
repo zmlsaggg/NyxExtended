@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/zmlsaggg/NyxExtended/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zmlsaggg/NyxExtended?style=flat-square"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/windows-10%20%7C%2011-8b93a7?style=flat-square">
-  <img alt="Gemini Live" src="https://img.shields.io/badge/brain-Gemini%20Live-8b93a7?style=flat-square">
+  <img alt="Realtime voice providers" src="https://img.shields.io/badge/voice-Gemini%20%7C%20OpenAI%20%7C%20Grok-8b93a7?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-8b93a7?style=flat-square">
 </p>
 
@@ -46,7 +46,7 @@ Skydive was the final spark to release this, but since April I've wanted a Jarvi
 
 Nyx, on the other hand is a Skydive-style agent that's open source and Windows-first, instead of yet another Mac app (why are there SO many?!).
 
-Nyx streams your screen and your voice to Gemini Live, which hears you, sees what's happening and acts through Windows itself: buttons, fields and menus are pressed by name through UI Automation, and clicks go through a virtual cursor of its own, so your mouse stays yours. It talks back while it works, and it checks the screen before it says it's done.
+Nyx streams your screen and voice to the selected realtime provider — Gemini Live, OpenAI Realtime or Grok Voice — which hears you, sees what's happening and acts through Windows itself: buttons, fields and menus are pressed by name through UI Automation, and clicks go through a virtual cursor of its own, so your mouse stays yours. It talks back while it works, and it checks the screen before it says it's done.
 
 ## What it does
 
@@ -57,7 +57,7 @@ Nyx streams your screen and your voice to Gemini Live, which hears you, sees wha
 - **Draws diagrams and charts properly.** Ask for a flowchart or a bar chart and it lays it out in code and pastes it as real, editable shapes in Excalidraw or draw.io, or as a picture anywhere else. No wobbly hand-drawn lines.
 - **Checks before it says done.** Games, targets ("get to 128") and apps it can't read get a final look at the screen before the answer is shown. Answers that contradict themselves (naming the pricier shop as cheaper), or leave out the gap you asked for ("and by how much?"), are sent back once.
 - **Instant commands.** "New tab", "go back", "reload", "zoom in", "scroll to the top", "undo", "copy" run in milliseconds with no model call at all.
-- **Swappable brains.** Gemini Live is the default and stays the voice. You can hand the driving to Claude Haiku (through Claude Code), DeepSeek, or any OpenAI-compatible model.
+- **Swappable voice providers.** Choose Gemini Live, OpenAI Realtime or Grok Voice in `/settings`. The same live agent keeps its screen context, tool calls and interruption handling. You can also hand typed tasks to Claude Haiku (through Claude Code), DeepSeek, or any OpenAI-compatible model.
 - **An MCP server.** Claude Code, Codex, Cursor or agy can use Nyx as their hands on Windows, with the same safety rules.
 - **Every run is recorded locally**, frame by frame, with a viewer, so when something goes wrong you can see exactly what it saw.
 
@@ -79,10 +79,10 @@ The native desktop app currently targets Windows 10/11 x64. Android packaging ne
 ## Install
 
 1. Download the latest **`Nyx-<version>-x64-setup.exe`** installer from this repository's [Releases](https://github.com/zmlsaggg/NyxExtended/releases/latest) and run it. It installs just for you, no admin prompt, and brings its own Python, so there's nothing else to set up.
-2. Paste your [Gemini API key](https://aistudio.google.com/apikey) when it asks (it goes into Windows Credential Manager, never a file), and pick what Nyx does before it sends, deletes or pays.
-3. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>.
+2. Optionally enter API keys for [Gemini](https://aistudio.google.com/apikey), [OpenAI](https://platform.openai.com/api-keys) and/or [xAI](https://console.x.ai). Leave any fields blank to add keys later in `/settings`. Keys are stored in Windows Credential Manager, never in a settings file.
+3. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, open `/settings`, and select **Voice AI**.
 
-**The Gemini key is free, and with Nyx it's effectively unlimited: Nyx keeps itself under 65k tokens a minute, so it stays inside the free tier.** This was pretty insane to me, but yes, it's true!
+Gemini Live remains the default. OpenAI Realtime and Grok Voice require their own API keys and are billed by their respective providers.
 
 You'll need Windows 10 or 11. Uninstall from **Settings > Apps**, which also removes your local run logs.
 
@@ -105,6 +105,10 @@ scripts\Nyx.cmd
 
 **Your first result:** open Calculator, press <kbd>Ctrl</kbd> + <kbd>Space</kbd> and type *work out 15% of 80*. Calculator should show **12** a few seconds later, and the bar says what it did.
 
+## Voice providers
+
+See [Realtime voice providers](docs/VOICE_PROVIDERS.md) for provider selection, API-key setup and transport details.
+
 ## Using it
 
 Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, then type a request and press <kbd>Enter</kbd>, or press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> and just talk. Nyx works in the window you were using when you asked.
@@ -114,7 +118,7 @@ Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, then type a request and press <kbd>Ent
 | <kbd>Ctrl</kbd> + <kbd>Space</kbd> | Show or hide the bar |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd>, or the mic button | Live voice: talk, interrupt, add to what it's doing |
 | Click the prompt while Live is active | Type a message and press <kbd>Enter</kbd>; Nyx speaks it into the same Live session |
-| Type <kbd>/settings</kbd> in the prompt | Change microphone, voice, brain, permissions and orb skin |
+| Type <kbd>/settings</kbd> in the prompt | Change microphone, voice AI provider, API keys, brain, permissions and orb skin |
 | <kbd>F12</kbd>, <kbd>Esc</kbd> twice, or the stop button | Stop |
 | Move your mouse or type in that window | You take over, and Nyx stops |
 
