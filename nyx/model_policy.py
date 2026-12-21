@@ -112,6 +112,7 @@ async def connect(client, purpose, config, *, model=LIVE):
 @asynccontextmanager
 async def connect_selected(config, *, model=LIVE, purpose="chat"):
     """Connect using the Voice AI choice saved by the Nyx bar."""
+    authorize(model, purpose)
     provider = selected_provider()
     if provider == "google":
         from google import genai
