@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kryzern/Nyx/releases/latest"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-8b93a7?style=flat-square"></a>
+  <a href="https://github.com/zmlsaggg/NyxExtended/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zmlsaggg/NyxExtended?style=flat-square"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/windows-10%20%7C%2011-8b93a7?style=flat-square">
   <img alt="Gemini Live" src="https://img.shields.io/badge/brain-Gemini%20Live-8b93a7?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-8b93a7?style=flat-square">
@@ -61,9 +61,24 @@ Nyx streams your screen and your voice to Gemini Live, which hears you, sees wha
 - **An MCP server.** Claude Code, Codex, Cursor or agy can use Nyx as their hands on Windows, with the same safety rules.
 - **Every run is recorded locally**, frame by frame, with a viewer, so when something goes wrong you can see exactly what it saw.
 
+## Build artifacts and releases
+
+Every push and pull request builds the self-contained Windows x64 installer on a Windows runner. Successful builds are attached to the workflow run as an artifact named `Nyx-<version>-x64-setup` (kept for 14 days).
+
+To publish a version, push a semantic version tag such as `v0.2.0`:
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The tag workflow builds the installer, embeds the same version in `nyx.exe`, and creates a GitHub Release with the installer attached. Release tags must use `vMAJOR.MINOR.PATCH` (an optional prerelease suffix is supported).
+
+The native desktop app currently targets Windows 10/11 x64. Android packaging needs a separate Android app/client; the Win32/Direct3D desktop executable is not an Android-compatible target.
+
 ## Install
 
-1. Download **`Nyx-0.1.0-x64-setup.exe`** from [Releases](https://github.com/Kryzern/Nyx/releases/latest) and run it. It installs just for you, no admin prompt, and brings its own Python, so there's nothing else to set up.
+1. Download the latest **`Nyx-<version>-x64-setup.exe`** installer from this repository's [Releases](https://github.com/zmlsaggg/NyxExtended/releases/latest) and run it. It installs just for you, no admin prompt, and brings its own Python, so there's nothing else to set up.
 2. Paste your [Gemini API key](https://aistudio.google.com/apikey) when it asks (it goes into Windows Credential Manager, never a file), and pick what Nyx does before it sends, deletes or pays.
 3. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>.
 
@@ -77,8 +92,8 @@ You'll need Windows 10 or 11. Uninstall from **Settings > Apps**, which also rem
 You'll need Python 3.12 and Rust.
 
 ```powershell
-git clone https://github.com/Kryzern/Nyx.git
-cd Nyx
+git clone https://github.com/zmlsaggg/NyxExtended.git
+cd NyxExtended
 py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 cargo build --release --manifest-path bar\Cargo.toml
