@@ -799,7 +799,7 @@ impl App {
             6 => (vec!["Gemini Live".to_string(), "OpenAI Realtime".to_string(), "Grok Voice".to_string()], self.voice_provider.clone()),
             _ => return,
         };
-        let mut all = if kind == 5 { Vec::new() } else { vec![String::new()] };
+        let mut all = if kind == 5 || kind == 6 { Vec::new() } else { vec![String::new()] };
         all.extend(list);
         let i = all.iter().position(|x| *x == cur).unwrap_or(0);
         let n = all.len();
