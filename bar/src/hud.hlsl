@@ -389,8 +389,86 @@ float4 nParticles(float2 q, float t)
     return acc;
 }
 
+float3 skinWheel(float h)
+{
+    return 0.54 + 0.46 * cos(6.28318 * (h + float3(0.0, 0.3333, 0.6667)));
+}
+
+// Alternate assistant-inspired skins. These are original procedural designs rather than
+// imported logos/assets: each uses a different silhouette, motion and light structure.
+float4 renderSkinOrb(float2 px, float theme)
+{
+    float R = uOrb.z;
+    if (R <= 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float2 p = (px - uOrb.xy) / R;
+    float r = length(p);
+    if (r > 1.22) return float4(0.0, 0.0, 0.0, 0.0);
+    float t = uTime;
+    float a = atan2(p.y, p.x);
+    float pulse = 0.5 + 0.5 * sin(t * 2.4);
+    float edge = 1.0 - smoothstep(0.82, 1.22, r);
+    float3 col = float3(0.03, 0.05, 0.10);
+    float glow = 0.0;
+    float alpha = 0.0;
+
+    if (theme < 1.5) // Alice: cyan voice rings and a bright central pulse
+    {
+        float ringA = exp(-abs(r - (0.30 + 0.045 * sin(t * 2.0))) * 34.0);
+        float ringB = exp(-abs(r - (0.58 + 0.035 * sin(t * 1.55 + 1.0))) * 27.0);
+        float spokes = powpos(0.5 + 0.5 * cos(a * 12.0 - t * 1.8), 7.0) * exp(-abs(r - 0.47) * 8.0);
+        glow = ringA * 0.85 + ringB * 0.66 + spokes * 0.32;
+        col += float3(0.02, 0.52, 0.70) * glow;
+        col += float3(0.18, 0.92, 1.0) * exp(-r * 7.0) * (0.36 + pulse * 0.28);
+        alpha = saturate(glow * 0.72 + exp(-r * 3.2) * 0.30) * edge;
+    }
+    else if (theme < 2.5) // Cortana: tilted electric-blue orbit/ribbon
+    {
+        float2 q = float2(p.x * cos(0.62) - p.y * sin(0.62),
+                          p.x * sin(0.62) + p.y * cos(0.62));
+        float orbit = abs(length(float2(q.x * 0.88, q.y * 1.55)) - (0.53 + 0.035 * sin(t * 1.8)));
+        float band = exp(-orbit * 38.0);
+        float core = exp(-length(p - float2(0.06 * sin(t), 0.0)) * 6.5);
+        glow = band * 0.95 + core * 0.65;
+        col += float3(0.06, 0.24, 0.82) * band;
+        col += float3(0.24, 0.76, 1.0) * (band * 0.8 + core * 0.44);
+        col += float3(0.48, 0.86, 1.0) * exp(-orbit * 8.0) * 0.22;
+        alpha = saturate(glow * 0.83) * edge;
+    }
+    else if (theme < 3.5) // Siri: animated opal/rainbow interference swirl
+    {
+        float phase = a * 1.6 + r * 9.0 - t * 1.35 + sin(a * 3.0 + t) * 0.38;
+        float ribbon = exp(-abs(sin(phase)) * 7.0) * exp(-abs(r - 0.55) * 2.6);
+        float inner = exp(-r * 4.0);
+        float3 hue = skinWheel(frac(phase / 6.28318 + t * 0.045));
+        glow = ribbon * 0.9 + inner * 0.38;
+        col += hue * (ribbon * 0.88 + inner * 0.18);
+        col += float3(0.45, 0.72, 1.0) * exp(-abs(r - 0.88) * 22.0) * 0.42;
+        alpha = saturate(glow * 0.90 + exp(-r * 2.2) * 0.18) * edge;
+    }
+    else // Aurora: flowing violet/teal curtains
+    {
+        float curtain = sin(p.x * 8.0 + t * 0.72 + sin(p.y * 5.0 - t) * 1.2);
+        float strand = exp(-abs(p.y - 0.30 * curtain) * 7.5) * exp(-abs(p.x) * 1.1);
+        float strand2 = exp(-abs(p.y + 0.22 * sin(p.x * 7.0 - t * 0.8)) * 10.0);
+        float3 hue = lerp(float3(0.16, 0.88, 0.78), float3(0.55, 0.34, 1.0), saturate((p.x + 0.8) * 0.62));
+        glow = strand * 0.95 + strand2 * 0.55;
+        col += hue * glow;
+        col += float3(0.30, 0.78, 1.0) * exp(-r * 4.8) * 0.24;
+        alpha = saturate(glow * 0.82 + exp(-r * 2.0) * 0.14) * edge;
+    }
+
+    float3 rim = skinWheel(frac(a / 6.28318 + t * 0.025));
+    col += rim * exp(-abs(r - 0.98) * 32.0) * 0.34;
+    float4 dots = nParticles(p * 40.0, t);
+    col = lerp(col, dots.rgb, saturate(dots.a * 0.34));
+    alpha = max(alpha, dots.a * 0.20 * edge);
+    alpha = saturate(alpha);
+    return float4(col * alpha, alpha);
+}
+
 float4 renderGlassOrb(float2 px)
 {
+    if (uAux.z > 0.5) return renderSkinOrb(px, uAux.z);
     float R = uOrb.z;                       // sphere radius in px
     if (R <= 1.0)
         return float4(0.0, 0.0, 0.0, 0.0);
