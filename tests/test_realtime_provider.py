@@ -40,10 +40,12 @@ class RealtimeProviderTests(unittest.TestCase):
 
     def test_xai_defaults_to_eve_and_grok_voice(self):
         event = rp.build_session_update("xai", {"system_instruction": "Hi"})
+        session = event["session"]
         self.assertEqual(rp.PROVIDERS["xai"]["model"], "grok-voice-latest")
-        self.assertEqual(event["session"]["audio"]["output"]["voice"], "eve")
-        self.assertEqual(event["session"]["turn_detection"]["type"], "server_vad")
-        self.assertNotIn("turn_detection", event["session"]["audio"]["input"])
+        # xAI Realtime expects the voice at session level, not under audio.output.
+        self.assertEqual(session["voice"], "eve")
+        self.assertEqual(session["turn_detection"]["type"], "server_vad")
+        self.assertNotIn("turn_detection", session["audio"]["input"])
 
     def test_audio_resampling_preserves_pcm16(self):
         import numpy as np
