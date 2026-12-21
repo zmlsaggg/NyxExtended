@@ -8156,9 +8156,7 @@ def run_instant(goal: str, desk: Any, root: int, rect: Sequence[int]) -> dict[st
 
 
 async def _run_cli(args: argparse.Namespace) -> int:
-    from google import genai
     import model_policy
-    from slip import gemini_key
 
     early_mic = None
     if args.voice and not args.voice_script and os.environ.get("SLIP_EARLY_MIC", "1") != "0":
@@ -8320,8 +8318,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
             spent = {"tokens": 0, "calls": 0}
             for attempt in range(4):
               try:
-               async with genai.Client(api_key=gemini_key().strip()).aio as client:
-                async with model_policy.connect(client, "chat", cfg, model=model) as session:
+               async with model_policy.connect_selected(cfg, model=model, purpose="voice" if voice else "chat") as session:
                     agent = StreamAgent(session, desk, bus=ev.bus, root=root,
                                         log=lambda s: print(s, flush=True))
                     agent._resume = resume
