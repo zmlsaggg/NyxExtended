@@ -7,6 +7,9 @@ $root  = Split-Path $PSScriptRoot -Parent
 $build = Join-Path $PSScriptRoot "build"
 $stage = Join-Path $build "Nyx"
 
+# Keep the executable's embedded version in sync with the installer/release tag.
+$env:NYX_APP_VERSION = $Version
+
 Write-Host "== bar"
 cargo build --release --manifest-path (Join-Path $root "bar\Cargo.toml")
 if ($LASTEXITCODE) { throw "cargo build failed" }
