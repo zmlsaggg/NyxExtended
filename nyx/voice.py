@@ -716,7 +716,7 @@ def synthesize(text: str, path: str | Path, rate: int = 0) -> Path:
     import subprocess
     path = Path(path)
     safe_path = str(path).replace("'", "''")
-    culture = "ru-RU" if any("\\u0400" <= ch <= "\\u04ff" for ch in text) else "en-US"
+    culture = "ru-RU" if any("\u0400" <= ch <= "\u04ff" for ch in text) else "en-US"
     ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
           f"$s.Rate = {int(rate)}; "
           "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $env:SLIP_LANG } | Select-Object -First 1; "
