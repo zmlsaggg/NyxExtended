@@ -116,6 +116,10 @@ fn perms_label(stored: &str) -> &'static str {
 fn hotkey_f8() -> bool {
     std::env::var("SLIP_HOTKEY_F8").map(|v| v == "1").unwrap_or(false)
 }
+fn orb_skin_id(name: &str) -> f32 {
+    match name { "Alice" => 1.0, "Cortana" => 2.0, "Siri" => 3.0, "Aurora" => 4.0, _ => 0.0 }
+}
+const ORB_SKINS: [&str; 5] = ["Nyx", "Alice", "Cortana", "Siri", "Aurora"];
 const VOICES: [&str; 30] = ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
     "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome",
     "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima",
@@ -141,6 +145,7 @@ struct Shared {
     transcript: String,        // what it is saying: shown in the main reply panel
     transcript_at: Instant,
     card: bool,                // caption is the final answer: show it as the answer card
+    pending_text: Vec<String>,
     proc: Option<Child>,
     warm: Option<(isize, Child)>,
 }
@@ -196,13 +201,14 @@ struct App {
     rgn_key: Vec<i32>,                // last window shape (orb + bar + panel), see shape_window
     duck_until: Option<Instant>,
     // /settings: device lists, current picks, and clickable rows (rect, 0=mic 1=speaker, name).
-    settings: Option<(Vec<String>, Vec<String>, String, String, String)>,
+    settings: Option<(Vec<String>, Vec<String>, String, String, String, String)>,
     settings_rows: Vec<(Rect, u8, String)>,   // (row rect, kind, "" = next / "<" = previous)
     settings_scroll: usize,
     editing_key: Option<usize>,
     key_saved: [bool; 4],
     brain: String,                            // "" = Gemini Live, or a keyed brain from brains.json
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
+    orb_skin: String,
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
     target: Option<HWND>,
     cap_h: f32,
@@ -519,6 +525,7 @@ impl App {
     fn stop_running(&self) {
         let mut sh = self.shared.lock().unwrap();
         sh.voice_on = false;
+        sh.pending_text.clear();
         if let Some(ref mut ch) = sh.proc {
             if let Some(ref mut stdin) = ch.stdin {
                 let _ = stdin.write_all(b"stop\n");
@@ -664,6 +671,7 @@ impl App {
             sh.caption_at = Instant::now();
             sh.activity = String::new();
             sh.transcript = String::new();
+            sh.pending_text.clear();
         }
         self.spawn_run(String::new(), self.target, true);
     }
@@ -740,7 +748,11 @@ impl App {
         let cur: serde_json::Value = std::fs::read_to_string(self.settings_path()).ok()
             .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::json!({}));
         let get = |k: &str| cur.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        self.settings = Some((Vec::new(), Vec::new(), get("mic"), get("speaker"), get("voice")));
+        self.orb_skin = {
+            let skin = get("orb_skin");
+            if ORB_SKINS.contains(&skin.as_str()) { skin } else { "Nyx".to_string() }
+        };
+        self.settings = Some((Vec::new(), Vec::new(), get("mic"), get("speaker"), get("voice"), self.orb_skin.clone()));
         self.settings_scroll = 0;
         self.editing_key = None;
         self.brain = get("brain");
@@ -767,6 +779,7 @@ impl App {
         }
         let (mics, spk) = self.devices.lock().unwrap().clone();
         let voices: Vec<String> = VOICES.iter().map(|s| s.to_string()).collect();
+        let skins: Vec<String> = ORB_SKINS.iter().map(|s| s.to_string()).collect();
         let Some(st) = self.settings.as_ref() else { return };
         // Choices come from brains.json via results/brain_options.json (filtered to available keys/CLIs);
         // the first entry is Gemini Live, which is the default ("").
@@ -774,9 +787,13 @@ impl App {
             .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
             .map(|v| v.into_iter().skip(1).collect())
             .unwrap_or_default();
-        let (list, cur) = match kind { 0 => (mics, st.2.clone()), 1 => (spk, st.3.clone()), 3 => (brains, self.brain.clone()), 4 => (vec!["Never".to_string(), "Go ahead".to_string(), "Bypass".to_string()], self.perms.clone()),
-                                       _ => (voices, st.4.clone()) };
-        let mut all = vec![String::new()];
+        let (list, cur) = match kind {
+            0 => (mics, st.2.clone()), 1 => (spk, st.3.clone()),
+            2 => (voices, st.4.clone()), 3 => (brains, self.brain.clone()),
+            4 => (vec!["Never".to_string(), "Go ahead".to_string(), "Bypass".to_string()], self.perms.clone()),
+            5 => (skins, st.5.clone()), _ => return,
+        };
+        let mut all = if kind == 5 { Vec::new() } else { vec![String::new()] };
         all.extend(list);
         let i = all.iter().position(|x| *x == cur).unwrap_or(0);
         let n = all.len();
@@ -787,7 +804,11 @@ impl App {
     fn pick_setting(&mut self, kind: u8, name: String) {
         let path = self.settings_path();
         if let Some(st) = self.settings.as_mut() {
-            match kind { 0 => st.2 = name, 1 => st.3 = name, 3 => self.brain = name, 4 => self.perms = name, _ => st.4 = name }
+            match kind {
+                0 => st.2 = name, 1 => st.3 = name, 2 => st.4 = name,
+                3 => self.brain = name, 4 => self.perms = name,
+                5 => { st.5 = name.clone(); self.orb_skin = name; }, _ => return,
+            }
             // Merge into the file so keys the agent or other tools keep there survive.
             let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
                 .and_then(|t| serde_json::from_str(&t).ok()).filter(|v: &serde_json::Value| v.is_object())
@@ -795,6 +816,7 @@ impl App {
             v["mic"] = st.2.clone().into();
             v["speaker"] = st.3.clone().into();
             v["voice"] = st.4.clone().into();
+            v["orb_skin"] = st.5.clone().into();
             v["brain"] = self.brain.clone().into();
             v["permissions"] = (match self.perms.as_str() { "Never" => "never", "Go ahead" => "auto", "Bypass" => "bypass", _ => "ask" }).into();
             let _ = std::fs::write(self.settings_path(), serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -817,15 +839,34 @@ impl App {
             if self.settings.is_some() { self.settings = None; } else { self.open_settings(); }
             return;
         }
-        self.settings = None;
-        self.editing = false;
         if goal.is_empty() {
-            self.drop_warm();
+            self.settings = None;
+            self.editing = false;
+            if !self.shared.lock().unwrap().voice_on { self.drop_warm(); }
             self.give_back_focus();
             return;
         }
+        let live_text = {
+            let mut sh = self.shared.lock().unwrap();
+            if sh.voice_on {
+                let clean = goal.replace('\r', " ").replace('\n', " ");
+                let sent = sh.proc.as_mut()
+                    .and_then(|ch| ch.stdin.as_mut())
+                    .map(|stdin| writeln!(stdin, "text {}", clean).and_then(|_| stdin.flush()).is_ok())
+                    .unwrap_or(false);
+                if !sent { sh.pending_text.push(clean.clone()); }
+                sh.transcript = clean;
+                sh.transcript_at = Instant::now();
+                sh.caption.clear();
+                sh.card = false;
+                true
+            } else { false }
+        };
         self.input.clear();
+        self.editing = false;
         self.give_back_focus();
+        if live_text { return; }
+        self.settings = None;
         let where_str = match self.target {
             Some(h) if unsafe { IsWindow(Some(h)).as_bool() } => {
                 let t = window_text(h);
@@ -882,6 +923,14 @@ impl App {
                 }
                 match reused.or_else(|| cmd.spawn().ok()) {
                     Some(mut ch) => {
+                        if voice && !sh.pending_text.is_empty() {
+                            if let Some(stdin) = ch.stdin.as_mut() {
+                                for text in std::mem::take(&mut sh.pending_text) {
+                                    let _ = writeln!(stdin, "text {}", text);
+                                }
+                                let _ = stdin.flush();
+                            }
+                        }
                         let stdout = ch.stdout.take();
                         sh.proc = Some(ch);
                         stdout
@@ -1107,7 +1156,8 @@ impl App {
         } else {
             self.input.clone()
         };
-        let input_layout = if state == HudState::Idle && !voice_on && !shown_input.is_empty() {
+        let text_entry = (state == HudState::Idle && !voice_on) || (voice_on && self.editing);
+        let input_layout = if text_entry && !shown_input.is_empty() {
             self.gfx.layout_text(&shown_input, &self.gfx.fonts.input, input_max_w, 96.0).ok()
         } else {
             None
@@ -1130,11 +1180,9 @@ impl App {
         } else {
             self.stop_rect = Rect::default();
         }
-        self.input_rect = if state == HudState::Idle && !voice_on {
+        self.input_rect = if (state == HudState::Idle && !voice_on) || voice_on {
             Rect::new(pill_x, PILL_Y, PILL_W - 80.0, pill_h)
-        } else {
-            Rect::default()
-        };
+        } else { Rect::default() };
 
         // Measure downward-expanding caption box
         let mut cap_layout = None;
@@ -1153,13 +1201,14 @@ impl App {
         let key_saved_now = self.key_saved;
         let editing_key_now = self.editing_key;
         let scroll_now = self.settings_scroll;
-        if let Some((_, _, mic, sp, vo)) = &self.settings {
+        if let Some((_, _, mic, sp, vo, skin)) = &self.settings {
             let mut all_rows: Vec<(u8, &'static str, String, bool)> = vec![
                 (0u8, "Microphone", if mic.is_empty() { "Windows default".into() } else { mic.clone() }, false),
                 (1u8, "Speaker", if sp.is_empty() { "Windows default".into() } else { sp.clone() }, false),
                 (2u8, "Voice", if vo.is_empty() { "Default voice".into() } else { vo.clone() }, false),
                 (3u8, "Brain", if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
                 (4u8, "Permissions", if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
+                (5u8, "Orb skin", skin.clone(), false),
             ];
             for (ki, (label, _, _)) in KEY_SLOTS.iter().enumerate() {
                 let status = if editing_key_now == Some(ki) {
@@ -1277,14 +1326,14 @@ impl App {
             }
         }
         let settings_rows = self.settings_rows.clone();
-        let settings_cur = self.settings.as_ref().map(|s| (s.2.clone(), s.3.clone(), s.4.clone()));
+        let settings_cur = self.settings.as_ref().map(|s| (s.2.clone(), s.3.clone(), s.4.clone(), s.5.clone()));
         let cap_bottom = self.cap_rect.y + self.cap_rect.h;
 
         // What it is doing: a small pill under the orb ("Clicking…").
         let act_label = act_word.filter(|_| state == HudState::Working)
             .map(|w| format!("{w}\u{2026}"));
         let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
-        let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk any time".to_string());
+        let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk or click to type".to_string());
 
         // Nocturne liquid-glass orb palettes
         let (acc_a, acc_b, orb_mode) = if voice_on {
@@ -1311,7 +1360,7 @@ impl App {
             accent_b: { let _ = acc_b; form_tint },
             back_info: [0.0, 0.0, 0.0, 1.0],
             form: [self.form.0 as f32, self.form.1 as f32, morph_k, 0.0],
-            aux: [if running { 1.0 } else { 0.0 }, if card.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0],
+            aux: [if running { 1.0 } else { 0.0 }, if card.is_some() { 1.0 } else { 0.0 }, orb_skin_id(&self.orb_skin), 0.0],
         };
         let copied = self.copied_at.map(|c| c.elapsed().as_secs_f32() < 1.6).unwrap_or(false);
         let copy_rect = self.copy_rect;
@@ -1348,7 +1397,7 @@ impl App {
         let _ = self.gfx.frame(params, self.dpi, |g| {
 
             // Top bar text / input
-            if state == HudState::Idle && !voice_on {
+            if (state == HudState::Idle && !voice_on) || (voice_on && editing) {
                 if let Some((ref lay, lw, lh)) = input_layout {
                     let ty = if lh > 24.0 { PILL_Y + 12.0 } else { PILL_Y + (PILL_MIN_H - lh) * 0.5 };
                     let full = Color::rgba(0.96, 0.97, 1.0, 0.98);
@@ -1373,6 +1422,8 @@ impl App {
                     let hint = if let Some(ki) = editing_key_now {
                         hint_owned = format!("Paste {} and press Enter (empty clears)…", KEY_SLOTS[ki].0);
                         hint_owned.as_str()
+                    } else if editing && voice_on {
+                        "Type a message and press Enter to speak live…"
                     } else if editing {
                         "Type a task and press Enter…"
                     } else {
@@ -1489,7 +1540,7 @@ impl App {
                     }
                 }
                 let foot = if scroll_now == 0 {
-                    "Scroll down for API keys (BYOK)  \u{00B7}  Esc to close"
+                    "Scroll down for Orb skin & API keys (BYOK)  \u{00B7}  Esc to close"
                 } else {
                     "Scroll up for devices & Brain  \u{00B7}  Click a key to set/clear  \u{00B7}  Esc to close"
                 };
@@ -1567,7 +1618,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let max_scroll = (5 + KEY_SLOTS.len()).saturating_sub(5);
+                let max_scroll = (6 + KEY_SLOTS.len()).saturating_sub(5);
                 if delta < 0 {
                     app.settings_scroll = (app.settings_scroll + 1).min(max_scroll);
                 } else if delta > 0 {
@@ -1599,14 +1650,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let _ = SetFocus(Some(hwnd));
             } else if app.input_rect.contains(x, y) {
                 let st = app.shared.lock().unwrap().state;
-                if st != HudState::Working {
+                let voice_on = app.shared.lock().unwrap().voice_on;
+                if voice_on || st != HudState::Working {
                     let fg = GetForegroundWindow();
                     if !fg.0.is_null() && fg != hwnd {
                         app.target = pick_target(fg, hwnd);
                     }
                     app.editing = true;
-                    app.shared.lock().unwrap().state = HudState::Idle;
-                    app.prewarm(app.target);
+                    if !voice_on {
+                        app.shared.lock().unwrap().state = HudState::Idle;
+                        app.prewarm(app.target);
+                    }
                     app.allow_focus(true);
                     let _ = SetForegroundWindow(hwnd);
                     let _ = SetFocus(Some(hwnd));
@@ -1829,6 +1883,10 @@ fn main() -> windows::core::Result<()> {
             key_saved: [false; 4],
             brain: String::new(),
             perms: String::new(),
+            orb_skin: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("orb_skin").and_then(|x| x.as_str()).map(str::to_string))
+                .filter(|s| ORB_SKINS.contains(&s.as_str())).unwrap_or_else(|| "Nyx".to_string()),
             settings_rows: Vec::new(),
             devices: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             target: None,
@@ -1854,7 +1912,8 @@ fn main() -> windows::core::Result<()> {
                 activity: String::new(),
                 transcript: String::new(),
                 transcript_at: Instant::now(),
-            card: false,
+                card: false,
+                pending_text: Vec::new(),
                 proc: None,
                 warm: None,
             })),

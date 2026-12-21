@@ -222,6 +222,11 @@ class MicSource:
         self.onsets = 0
         self._task: asyncio.Task | None = None
         self.ducker: MediaDucker | None = None
+        self._text_active = False
+        self._text_cancel = threading.Event()
+        self._text_started_at = 0.0
+        self._text_send_lock = asyncio.Lock()
+        self._pump_ready = asyncio.Event()
 
     # A pause inside one spoken instruction ("...United States. Then submit it.") makes a
     # new onset too. Only speech after a real silence counts as cutting in; otherwise the
@@ -269,6 +274,12 @@ class MicSource:
             if onset:
                 self.onsets += 1
                 self._barge_until = now + 2.5    # the user is talking over it: let them through
+            text_active = self._text_active
+            text_started_at = self._text_started_at
+            if text_active and (onset or (self.detector._speaking and now - text_started_at > 0.45)):
+                # A fresh voice onset cancels at once; a sustained utterance also cancels after
+                # a short grace period so residual VAD hangover/echo cannot kill TTS instantly.
+                self._text_cancel.set()
         if self.ducker is not None and (onset or self.detector._speaking):
             self.ducker.poke(self.ducker.HOLD_S)
         if onset and getattr(self, "_speaker", None) is not None:
@@ -276,6 +287,10 @@ class MicSource:
             # user (or Live's own interrupt) confirm it and stop it; a cough, a key or a stray
             # "mm" lets it carry on at full volume (12-18: it cut itself off mid-sentence).
             self._speaker.duck()
+        # While text is being spoken into Live, drop room noise from the physical mic. A
+        # detected human voice takes priority and cancels the synthetic utterance above.
+        if text_active and not (onset or self.detector._speaking):
+            return
         # Without echo cancelling: while it is speaking the mic hears its own voice, so send
         # silence unless the user has started talking over it.
         if (self.aec is None and now < getattr(self, "_speaking_until", 0.0)
@@ -285,6 +300,69 @@ class MicSource:
             self.loop.call_soon_threadsafe(self._enqueue, data)
         except RuntimeError:
             pass
+
+    async def inject_pcm(self, pcm: bytes) -> int:
+        """Stream synthesized 16 kHz PCM through the same Live microphone input, in real time.
+
+        No Windows virtual audio device is created. Physical microphone speech can still barge
+        in and cancel this utterance; background room noise is suppressed while it is injected.
+        """
+        pcm = bytes(pcm[:len(pcm) - (len(pcm) % 2)])
+        if not pcm:
+            return 0
+        await self._pump_ready.wait()
+        async with self._text_send_lock:
+            speaker = getattr(self, "_speaker", None)
+            if speaker is not None:
+                speaker.duck()
+            if self._on_onset is not None:
+                try:
+                    self._on_onset()
+                except Exception:
+                    pass
+            # Let a voice utterance already in progress finish before mixing in synthetic speech.
+            for _ in range(20):
+                with self.lock:
+                    mic_speaking = self.detector._speaking
+                if not mic_speaking:
+                    break
+                await asyncio.sleep(0.05)
+            with self.lock:
+                self._text_cancel.clear()
+                self._text_active = True
+                self._text_started_at = time.monotonic()
+                self._barge_until = self._text_started_at + 2.5
+            sent = 0
+            block_bytes = BLOCK * 2
+            try:
+                for offset in range(0, len(pcm), block_bytes):
+                    if self._text_cancel.is_set():
+                        break
+                    if speaker is not None:
+                        speaker.duck()
+                    self._enqueue(pcm[offset:offset + block_bytes].ljust(block_bytes, b"\\0"))
+                    sent += 1
+                    await asyncio.sleep(BLOCK / RATE)
+            finally:
+                with self.lock:
+                    self._text_active = False
+            return sent
+
+    async def inject_text(self, text: str) -> int:
+        """Use Windows' built-in System.Speech voice, then feed its PCM into the Live session."""
+        text = str(text).strip()
+        if not text:
+            return 0
+        import tempfile
+
+        def render() -> bytes:
+            with tempfile.TemporaryDirectory(prefix="nyx-live-text-") as directory:
+                path = Path(directory) / "typed-input.wav"
+                synthesize(text[:12000], path)
+                return load_wav_16k(path)
+
+        pcm = await asyncio.to_thread(render)
+        return await self.inject_pcm(pcm)
 
     def start(self) -> None:
         import time as _t
@@ -355,6 +433,7 @@ class MicSource:
             for data in held[start:]:
                 await session.send_realtime_input(audio={"data": data, "mime_type": f"audio/pcm;rate={RATE}"})
                 await asyncio.sleep(BLOCK / RATE / 3)
+        self._pump_ready.set()
         import collections
         import time as _t2
         self.sent_log = collections.deque(maxlen=600)          # (monotonic, block): the last 12 s
@@ -647,14 +726,18 @@ def synthesize(text: str, path: str | Path, rate: int = 0) -> Path:
     """Windows' built-in speech synthesizer to a 16 kHz WAV: a test voice, no microphone."""
     import subprocess
     path = Path(path)
+    safe_path = str(path).replace("'", "''")
+    culture = "ru-RU" if any("\u0400" <= ch <= "\u04ff" for ch in text) else ""
     ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
           f"$s.Rate = {int(rate)}; "
+          "if ($env:SLIP_LANG) { $v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $env:SLIP_LANG } | Select-Object -First 1; "
+          "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } }; "
           "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, "
           "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
-          f"$s.SetOutputToWaveFile('{path}', $f); $s.Speak($env:SLIP_SAY); $s.Dispose()")
+          f"$s.SetOutputToWaveFile('{safe_path}', $f); $s.Speak($env:SLIP_SAY); $s.Dispose()")
     import os
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, timeout=60,
-                   env={**os.environ, "SLIP_SAY": text}, creationflags=0x08000000)
+                   env={**os.environ, "SLIP_SAY": text, "SLIP_LANG": culture}, creationflags=0x08000000)
     return path
 
 
