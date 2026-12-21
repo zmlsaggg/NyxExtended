@@ -224,6 +224,7 @@ class MicSource:
         self.ducker: MediaDucker | None = None
         self._text_active = False
         self._text_cancel = threading.Event()
+        self._text_started_at = 0.0
         self._text_send_lock = asyncio.Lock()
         self._pump_ready = asyncio.Event()
 
@@ -274,8 +275,10 @@ class MicSource:
                 self.onsets += 1
                 self._barge_until = now + 2.5    # the user is talking over it: let them through
             text_active = self._text_active
-            if text_active and (onset or self.detector._speaking):
-                # A real voice barge-in cancels the queued synthetic utterance.
+            text_started_at = self._text_started_at
+            if text_active and (onset or (self.detector._speaking and now - text_started_at > 0.45)):
+                # A fresh voice onset cancels at once; a sustained utterance also cancels after
+                # a short grace period so residual VAD hangover/echo cannot kill TTS instantly.
                 self._text_cancel.set()
         if self.ducker is not None and (onset or self.detector._speaking):
             self.ducker.poke(self.ducker.HOLD_S)
@@ -309,10 +312,18 @@ class MicSource:
             return 0
         await self._pump_ready.wait()
         async with self._text_send_lock:
+            # Let a voice utterance already in progress finish before mixing in synthetic speech.
+            for _ in range(20):
+                with self.lock:
+                    mic_speaking = self.detector._speaking
+                if not mic_speaking:
+                    break
+                await asyncio.sleep(0.05)
             with self.lock:
                 self._text_cancel.clear()
                 self._text_active = True
-                self._barge_until = time.monotonic() + 2.5
+                self._text_started_at = time.monotonic()
+                self._barge_until = self._text_started_at + 2.5
             if self._on_onset is not None:
                 try:
                     self._on_onset()
