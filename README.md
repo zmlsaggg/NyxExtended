@@ -72,7 +72,7 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The tag workflow builds the installer, embeds the same version in `nyx.exe`, and creates a GitHub Release with the installer attached. Release tags must use `vMAJOR.MINOR.PATCH` (an optional prerelease suffix is supported).
+The tag workflow builds the installer, embeds the same version in `nyx.exe`, and creates a GitHub Release with the installer attached. Release tags must use `vMAJOR.MINOR.PATCH`, for example `v0.2.0`.
 
 The native desktop app currently targets Windows 10/11 x64. Android packaging needs a separate Android app/client; the Win32/Direct3D desktop executable is not an Android-compatible target.
 
