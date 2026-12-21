@@ -848,7 +848,7 @@ impl App {
         let live_text = {
             let mut sh = self.shared.lock().unwrap();
             if sh.voice_on {
-                let clean = goal.replace('\\r', " ").replace('\\n', " ");
+                let clean = goal.replace('\r', " ").replace('\n', " ");
                 let mut queued = false;
                 if let Some(ch) = sh.proc.as_mut() {
                     if let Some(stdin) = ch.stdin.as_mut() {
@@ -868,7 +868,6 @@ impl App {
         self.give_back_focus();
         if live_text { return; }
         self.settings = None;
-        self.give_back_focus();
         let where_str = match self.target {
             Some(h) if unsafe { IsWindow(Some(h)).as_bool() } => {
                 let t = window_text(h);
