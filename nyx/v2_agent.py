@@ -1602,7 +1602,9 @@ def _describe(spec: Any) -> str:
 
 
 async def _run_cli(args: argparse.Namespace) -> int:
+    from google import genai
     import model_policy
+    from slip import gemini_key
 
     mons = list_monitors()
     if args.display:
@@ -1646,12 +1648,14 @@ async def _run_cli(args: argparse.Namespace) -> int:
     )
     model = args.model or model_policy.LIVE
     model_policy.authorize(model, "chat")
+    key = gemini_key()
     cfg = agent_live_config(
         media_resolution="MEDIA_RESOLUTION_HIGH" if args.high_res else "MEDIA_RESOLUTION_MEDIUM",
     )
 
     with OsEvents(monitor=(cx, cy), scope_overrides=True) as ev:
-        async with model_policy.connect_selected(cfg, model=model, purpose="chat") as session:
+        async with genai.Client(api_key=key.strip()).aio as client:
+            async with model_policy.connect(client, "chat", cfg, model=model) as session:
                 root = display_root(rect, args.window)
                 if selected and root != selected:
                     print("Selected window changed. No input sent.")
