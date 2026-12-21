@@ -1541,7 +1541,7 @@ impl App {
                     }
                 }
                 let foot = if scroll_now == 0 {
-                    "Scroll down for API keys (BYOK)  \u{00B7}  Esc to close"
+                    "Scroll down for Orb skin & API keys (BYOK)  \u{00B7}  Esc to close"
                 } else {
                     "Scroll up for devices & Brain  \u{00B7}  Click a key to set/clear  \u{00B7}  Esc to close"
                 };
