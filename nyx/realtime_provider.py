@@ -111,6 +111,7 @@ class RealtimeSession:
         self.queue: asyncio.Queue = asyncio.Queue()
         self.reader = asyncio.create_task(self._read())
         self.closed = False
+        self._response_has_tool_call = False
 
     @classmethod
     async def open(cls, provider: str, api_key: str, config: dict, *, model: str | None = None):
@@ -165,6 +166,7 @@ class RealtimeSession:
                         await self.queue.put(SimpleNamespace(
                             server_content=None, data=base64.b64decode(chunk), tool_call=None))
                 elif kind == "response.function_call_arguments.done":
+                    self._response_has_tool_call = True
                     try:
                         args = json.loads(event.get("arguments") or "{}")
                     except ValueError:
@@ -178,11 +180,14 @@ class RealtimeSession:
                         server_content=None, data=None,
                         tool_call=SimpleNamespace(function_calls=[call])))
                 elif kind == "response.done":
-                    await self.queue.put(SimpleNamespace(
-                        server_content=SimpleNamespace(
-                            input_transcription=None, output_transcription=None,
-                            interrupted=False, turn_complete=True),
-                        data=None, tool_call=None))
+                    has_tool_call = self._response_has_tool_call
+                    self._response_has_tool_call = False
+                    if not has_tool_call:
+                        await self.queue.put(SimpleNamespace(
+                            server_content=SimpleNamespace(
+                                input_transcription=None, output_transcription=None,
+                                interrupted=False, turn_complete=True),
+                            data=None, tool_call=None))
             await self.queue.put(StopAsyncIteration())
         except asyncio.CancelledError:
             raise
