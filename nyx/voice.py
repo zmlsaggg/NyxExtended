@@ -727,11 +727,11 @@ def synthesize(text: str, path: str | Path, rate: int = 0) -> Path:
     import subprocess
     path = Path(path)
     safe_path = str(path).replace("'", "''")
-    culture = "ru-RU" if any("\u0400" <= ch <= "\u04ff" for ch in text) else "en-US"
+    culture = "ru-RU" if any("\u0400" <= ch <= "\u04ff" for ch in text) else ""
     ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
           f"$s.Rate = {int(rate)}; "
-          "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $env:SLIP_LANG } | Select-Object -First 1; "
-          "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+          "if ($env:SLIP_LANG) { $v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $env:SLIP_LANG } | Select-Object -First 1; "
+          "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } }; "
           "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, "
           "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
           f"$s.SetOutputToWaveFile('{safe_path}', $f); $s.Speak($env:SLIP_SAY); $s.Dispose()")
