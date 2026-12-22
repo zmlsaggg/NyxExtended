@@ -4,7 +4,8 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 
 ## HUD
 
-- Animated Nocturne-style orb with glass volume, aurora filaments, specular rim, moving particles and the seven PC skin palettes.
+- OpenGL ES orb renderer ported from the desktop shader: refractive glass rim, chromatic dispersion, moving plasma, 180 morphing particles and animated state forms.
+- Seven named animated identities: Nyx, Alice, Cortana, Siri, Alexa, Google Assistant and Bixby. The selected name appears when cycling with the orb arrows.
 - Compact one-line `Ask Nyx…` input immediately below the orb.
 - Microphone dictation and send/stop control in the same prompt pill.
 - Working/voice/done/error orb states.
@@ -27,8 +28,8 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 
 1. Open the [Nyx Android v0.1.0 Preview release](https://github.com/zmlsaggg/NyxExtended/releases/tag/android-v0.1.0-preview) and download `Nyx-Android-v0.1.0-preview.apk` from its Assets section.
 2. Install the APK. Android may ask you to allow installation from the browser or file manager that opened it.
-3. Open Nyx and choose a provider. Enter the provider's API key, then save. The key is encrypted with Android Keystore; it is not included in the APK or normal preferences. The floating HUD can also be started before an API key is configured.
-4. Tap **Enable screen control** and enable **Nyx — управление Android** in Android Accessibility settings.
+3. Open Nyx and choose a provider. You may leave the API key blank and add it later. The first request that needs AI will explain that the key is missing and offer a direct button to provider settings. Saved keys are encrypted with Android Keystore.
+4. **Optional:** enable **Nyx — управление Android** in Android Accessibility settings only when you want Nyx to inspect the screen and operate controls. Without this permission, normal AI chat still works; device-action requests will explain how to enable it.
 5. Tap **Allow display over other apps** and grant the overlay permission. Grant microphone permission to use dictation.
 6. Start the floating Nyx HUD. The orb and prompt pill remain visible together. Try:
    - `Открой YouTube`
@@ -40,11 +41,11 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 
 The APK is a debug-signed preview. When installing over an earlier APK signed with a different temporary key, uninstall the old build first. Uninstalling erases the app's locally stored provider key and settings.
 
-The AI provider is called directly from the phone over HTTPS. The visible accessibility text tree is included with the request so the model can identify controls on the active screen.
+The AI provider is called directly from the phone over HTTPS. When Accessibility is enabled, the visible text tree is included with the request. When it is disabled, Nyx tells the model that phone control is unavailable and continues as a normal chat assistant.
 
 ## Android boundaries
 
-Nyx does not have root access and does not silently grant itself privileged permissions. Android remains in control of permission dialogs, protected screens and restricted settings. To protect the user, Nyx will not automatically activate controls whose labels indicate deleting data, sending/submitting, purchasing/paying, uninstalling, granting permissions or factory reset. Review those actions yourself.
+Nyx does not have root access and does not silently grant itself privileged permissions. The overlay permission is required to display the floating widget; Accessibility is optional and is requested only for on-device reading/actions. Android remains in control of permission dialogs, protected screens and restricted settings. To protect the user, Nyx will not automatically activate controls whose labels indicate deleting data, sending/submitting, purchasing/paying, uninstalling, granting permissions or factory reset. Review those actions yourself.
 
 The current preview does **not** stream screenshots/video, run Gemini Live/OpenAI Realtime speech-to-speech, automate games or bypass protected Android dialogs. It uses accessibility text and the Android speech recognizer for dictation. A future MediaProjection feature would require a separate Android system-consent prompt.
 
