@@ -494,7 +494,7 @@ impl App {
             .arg(if voice { "900" } else { "240" })
             .env("PYTHONIOENCODING", "utf-8")
             .env("SLIP_ALLOW_USER_CLICKS", if self.allow_user_clicks { "1" } else { "0" })
-            .env("SLIP_WAKE_WORD", if self.wake_word { "1" } else { "0" })
+            .env("SLIP_WAKE_WORD", if voice && self.wake_word { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
