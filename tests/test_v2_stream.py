@@ -190,6 +190,22 @@ class RefusingExec:
 
 
 class RepeatSignatureTests(unittest.TestCase):
+    def test_repeat_child_argv_removes_parent_repeat_flags_and_goal(self):
+        argv = ["--execute", "--status-stdout", "--repeat", "--timeout", "240", "open Calculator"]
+        self.assertEqual(v2_stream._repeat_child_argv(argv, "open Calculator"),
+                         ["--execute", "--status-stdout", "--timeout", "240",
+                          "--repeat-child", "open Calculator"])
+
+    def test_repeat_child_argv_keeps_values_equal_to_the_goal(self):
+        argv = ["--window", "open Calculator", "--repeat", "open Calculator"]
+        self.assertEqual(v2_stream._repeat_child_argv(argv, "open Calculator"),
+                         ["--window", "open Calculator", "--repeat-child", "open Calculator"])
+
+    def test_wake_name_match_accepts_supported_aliases(self):
+        for phrase in ("Nyx, open Calculator", "Кортана! открой браузер", "Alice start music"):
+            self.assertTrue(v2_stream._strip_wake_name(phrase)[0], phrase)
+        self.assertFalse(v2_stream._strip_wake_name("open Calculator")[0])
+
     def test_a_refused_act_is_not_remembered_as_the_last_action(self):
         session = FakeSession([[_msg(_call("a1", "act", EIGHT))],
                                [_msg(_call("a2", "act", EIGHT))],
