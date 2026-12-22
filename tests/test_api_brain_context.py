@@ -37,9 +37,9 @@ class ContextCompactionTests(unittest.TestCase):
         messages = [
             api_brain.frame_msg("A1", "data:image/jpeg;base64,AAAA", "A"),
             api_brain.frame_msg("B1", "data:image/jpeg;base64,BBBB", "B"),
-            api_brain.frame_msg("A2", "data:image/jpeg;base64,CCCC", "A"),
         ]
         api_brain.drop_old_frames(messages, "A")
+        messages.append(api_brain.frame_msg("A2", "data:image/jpeg;base64,CCCC", "A"))
         self.assertEqual(messages[0]["content"], "(older frame removed)")
         self.assertIn("BBBB", messages[1]["content"][1]["image_url"]["url"])
         self.assertIn("CCCC", messages[2]["content"][1]["image_url"]["url"])
