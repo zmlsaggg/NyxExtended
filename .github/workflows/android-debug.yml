@@ -18,8 +18,10 @@ permissions:
 
 jobs:
   build-debug-apk:
-    name: Build Nyx Android preview APK
+    name: Build and publish Nyx Android preview APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -32,10 +34,40 @@ jobs:
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
         working-directory: android
-      - name: Upload installable preview APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Nyx-Android-preview-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+      - name: Publish APK to GitHub Releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: android-v0.1.0-preview
+          APK_PATH: android/app/build/outputs/apk/debug/app-debug.apk
+        run: |
+          set -euo pipefail
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
+              -f sha="$GITHUB_SHA" -F force=true
+            gh release upload "$RELEASE_TAG" "$APK_PATH" --clobber
+            gh release edit "$RELEASE_TAG" --title "Nyx Android v0.1.0 Preview" --prerelease --latest=false
+          else
+            cat > release-notes.md <<'EOF'
+          ## Nyx Android v0.1.0 Preview
+
+          Native Android preview of the Nyx assistant with the desktop-inspired animated orb HUD, prompt capsule, response card, voice dictation and Accessibility-based device actions.
+
+          ### Install
+          1. Download `Nyx-Android-v0.1.0-preview.apk` below.
+          2. Install the APK on Android 8.0 (API 26) or newer.
+          3. Enable Nyx in Android Accessibility settings and grant microphone/overlay permissions as prompted.
+          4. Configure an AI provider and API key in Nyx settings.
+
+          This is a debug-signed preview build. To replace a differently signed earlier preview, uninstall the old app first; this erases its locally stored provider key and settings.
+
+          The Android build is not yet feature-identical to the Windows desktop version. Live speech-to-speech and live screen capture are not included in this preview.
+          EOF
+            cp "$APK_PATH" Nyx-Android-v0.1.0-preview.apk
+            gh release create "$RELEASE_TAG" Nyx-Android-v0.1.0-preview.apk \
+              --title "Nyx Android v0.1.0 Preview" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi
