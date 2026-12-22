@@ -3576,9 +3576,9 @@ class StreamAgent:
                     self.log(f"[echo] ignored a transcript while audio was playing, with no mic speech: "
                              f"{heard.strip()!r}")
                     heard = ""
-        if self._wake_word_enabled and heard and heard.strip():
+        if getattr(self, "_wake_word_enabled", False) and heard and heard.strip():
             now = time.monotonic()
-            if self._wake_armed and now > self._wake_expires_at:
+            if getattr(self, "_wake_armed", False) and now > getattr(self, "_wake_expires_at", 0.0):
                 self._wake_armed = False
             if not self._wake_armed:
                 matched, remainder = _strip_wake_name(heard)
@@ -4393,7 +4393,7 @@ class StreamAgent:
         open, re-arm on the current intent and keep listening."""
         if status in ("done", "unverified", "halted", "error"):
             self._task_live = False
-        if self._wake_word_enabled:
+        if getattr(self, "_wake_word_enabled", False):
             # One wake name authorizes one request only. Re-arm after every task boundary.
             self._wake_armed = False
             self._wake_expires_at = 0.0
@@ -5053,7 +5053,7 @@ class StreamAgent:
 
     async def handle_act(self, call: Any, early: bool = False) -> tuple[dict[str, Any], str]:
         assert self.payload is not None
-        if self._wake_word_enabled and not self._wake_armed:
+        if getattr(self, "_wake_word_enabled", False) and not getattr(self, "_wake_armed", False):
             return ({"ok": False, "status": "wake_word_required",
                      "message": "Wake-name mode is armed only after the user says Nyx, Cortana or Alice. "
                                 "Do not perform any desktop action yet.", **self._anchor()},
@@ -7573,7 +7573,8 @@ class StreamAgent:
                                 status = "halted"
                                 break
                             name = _get(call, "name", "")
-                            if self._wake_word_enabled and not self._wake_armed and name != "done":
+                            if (getattr(self, "_wake_word_enabled", False)
+                                    and not getattr(self, "_wake_armed", False) and name != "done"):
                                 await self._respond(call, {
                                     "ok": False, "status": "wake_word_required",
                                     "message": "Wake-name mode is enabled. Do not execute or inspect tools yet. "
