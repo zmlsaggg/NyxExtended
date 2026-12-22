@@ -190,6 +190,13 @@ class RefusingExec:
 
 
 class RepeatSignatureTests(unittest.TestCase):
+    def test_successful_click_batch_is_never_blindly_replayed(self):
+        actions = [types.SimpleNamespace(op="click"), types.SimpleNamespace(op="double")]
+        self.assertTrue(v2_stream._is_replayed_click_batch(actions, ("click",), ("click",), True))
+        self.assertFalse(v2_stream._is_replayed_click_batch(actions, ("click",), ("click",), False))
+        self.assertFalse(v2_stream._is_replayed_click_batch(
+            [types.SimpleNamespace(op="key")], ("key",), ("key",), True))
+
     def test_repeat_child_argv_removes_parent_repeat_flags_and_goal(self):
         argv = ["--execute", "--status-stdout", "--repeat", "--timeout", "240", "open Calculator"]
         self.assertEqual(v2_stream._repeat_child_argv(argv, "open Calculator"),
