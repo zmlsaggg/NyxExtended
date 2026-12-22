@@ -47,7 +47,7 @@ jobs:
           cp "$APK_PATH" "$APK_ASSET"
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            stale_asset_ids=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.name == "app-debug.apk") | .id')
+            stale_asset_ids=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.assets[] | select(.name == "app-debug.apk") | .id')
             for asset_id in $stale_asset_ids; do
               gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
             done
@@ -55,7 +55,23 @@ jobs:
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
               -f sha="$GITHUB_SHA" -F force=true
             gh release upload "$RELEASE_TAG" "$APK_ASSET" --clobber
-            gh release edit "$RELEASE_TAG" --title "Nyx Android v0.1.0 Preview" --prerelease --latest=false
+          cat > release-notes.md <<'EOF'
+          ## Nyx Android v0.1.0 Preview
+
+          Native Android preview of the Nyx assistant with the desktop-inspired OpenGL ES orb, prompt capsule, response card, voice dictation and optional Accessibility-based device actions.
+
+          ### Install
+          1. Download `Nyx-Android-v0.1.0-preview.apk` below.
+          2. Install the APK on Android 8.0 (API 26) or newer.
+          3. Grant overlay permission to show the floating widget. Microphone permission is only needed for dictation.
+          4. You can add the AI provider key later; Nyx will show a direct setup action the first time a request needs a missing key.
+          5. Accessibility is optional until you ask Nyx to read or control the phone. Nyx will guide you to Android Accessibility settings when it is needed.
+
+          This is a debug-signed preview build. To replace a differently signed earlier preview, uninstall the old app first; this erases its locally stored provider key and settings.
+
+          Live speech-to-speech and live screen capture are not included in this Android preview.
+          EOF
+            gh release edit "$RELEASE_TAG" --title "Nyx Android v0.1.0 Preview" --notes-file release-notes.md --prerelease --latest=false
           else
             cat > release-notes.md <<'EOF'
           ## Nyx Android v0.1.0 Preview
