@@ -5,6 +5,12 @@
 <h1 align="center">Nyx</h1>
 
 <p align="center">
+  <a href="README.md">English</a> ·
+  <a href="README.ru.md">Русский</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <b>Talk to your PC. It watches the screen and does it.</b><br>
   An open-source Skydive, built for Windows, because everyone else only builds for the Mac.<br>
   Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, say "add up this invoice in Calculator" or "fill this in from my résumé", and watch it happen :)
@@ -50,7 +56,22 @@ Nyx streams your screen and voice to the selected realtime provider — Gemini L
 
 ## Fork additions
 
-This fork is maintained by [@zmlsaggg](https://github.com/zmlsaggg). It keeps the upstream project's original authorship, attribution and license intact while extending the Windows client with additional realtime/API providers, animated assistant identities, a configurable desktop widget, repeatable task runs, context optimizations and a native Android overlay assistant.
+This fork is maintained by [@zmlsaggg](https://github.com/zmlsaggg). It keeps the upstream project's original authorship, attribution and license intact while extending the Windows client with additional realtime/API providers, animated assistant identities, a configurable desktop widget, sequential repeat runs, adaptive action guards, context optimizations and a native Android overlay assistant.
+
+The upstream [Forge](https://github.com/Kryzern/Nyx/tree/main/forge) tree is a separate research/training toolchain, not a drop-in runtime component. It depends on local model checkpoints, Holo datasets and GPU-oriented training tools. NyxExtended does not silently bundle those datasets or weights; the runtime-safe adaptive action guard is implemented in the desktop agent instead. See [Forge porting scope](docs/FORGE_SCOPE.md).
+
+## Desktop widget options
+
+Open the gear next to the speaker and microphone to configure the HUD:
+
+- **Panel background:** Matte (the original slate style), Glass (transparent liquid glass), or Crystal (the clearest material).
+- **Repeat after success:** off by default. When enabled, Nyx starts a fresh run only after the previous run has returned a successful "done" result; the next run never overlaps the active one.
+- **Multi-task windows:** opens two additional Nyx HUDs stacked below the main widget. Each window can run its own task; disable the option to close the extra windows.
+- **Allow manual mouse:** lets your physical mouse move and click while Nyx is working. Nyx still observes the screen again before the next action; keyboard takeover and emergency stop remain available.
+- **Wake name mode:** requires “Nyx”, “Cortana” or “Alice” before a voice request is accepted. This currently uses the selected Live provider's speech transcription as the wake-name gate; it is **not** an offline, on-device wake-word detector, so audio is still streamed to that provider while the Live session is active.
+- **Orb press feedback:** tapping the orb triggers an expanding animated ripple. Skin arrows are intentionally tiny; the input hint follows the selected skin (for example, “Ask Cortana”).
+
+The repeat option is intended for deliberately repeated tasks, not for preventing normal agent planning. Nyx must inspect the latest frame after a successful click instead of replaying the same click batch.
 
 ## What it does
 
