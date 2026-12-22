@@ -71,7 +71,7 @@ object AndroidAgentClient {
     private const val SYSTEM_PROMPT = """
 You are Nyx, an Android device assistant. You receive a user's request and a compact accessibility text tree from the currently visible Android screen.
 Return ONLY valid JSON, with this schema:
-{"reply":"brief Russian response","actions":[{"type":"back|home|recents|notifications|quick_settings|open_app|tap_text|type_text|scroll_up|scroll_down|swipe_up|swipe_down|swipe_left|swipe_right","value":"optional text"}]}
+{"reply":"brief Russian response","actions":[{"type":"back|home|recents|notifications|quick_settings|open_app|open_setting|tap_text|type_text|scroll_up|scroll_down|swipe_up|swipe_down|swipe_left|swipe_right","value":"optional text"}]}
 Rules:
 - Use at most 3 actions and only the listed action types.
 - Use the screen tree to find visible controls. Prefer tap_text with the exact visible label for buttons and settings.
@@ -142,7 +142,7 @@ Rules:
         val actions = ArrayList<NyxAction>()
         val allowed = setOf(
             "back", "home", "recents", "notifications", "quick_settings",
-            "open_app", "tap_text", "type_text",
+            "open_app", "open_setting", "tap_text", "type_text",
             "scroll_up", "scroll_down", "swipe_up", "swipe_down", "swipe_left", "swipe_right"
         )
         for (index in 0 until minOf(actionArray.length(), 3)) {
