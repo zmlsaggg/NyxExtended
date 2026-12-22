@@ -204,6 +204,27 @@ def drop_old_frames(messages: list[dict[str, Any]], win: str = "") -> None:
             m.pop("_frame", None)
 
 
+
+def compact_context(messages: list[dict[str, Any]], *, keep_recent_tools: int = 8,
+                    max_old_tool_chars: int = 1200, max_old_assistant_chars: int = 700) -> None:
+    """Bound conversation growth without losing current window state or tool-call pairing.
+
+    Recent tool results stay verbatim. Older results retain their leading evidence and a clear
+    truncation marker. Screenshot payloads are pruned separately by drop_old_frames().
+    """
+    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    keep_tools = set(tool_indices[-keep_recent_tools:])
+    for i, message in enumerate(messages):
+        role = message.get("role")
+        content = message.get("content")
+        if role == "tool" and i not in keep_tools and isinstance(content, str):
+            if len(content) > max_old_tool_chars:
+                message["content"] = (content[:max_old_tool_chars].rstrip()
+                                      + "\\n[older tool output compacted; use the newest frame and recent results]")
+        elif role == "assistant" and i < len(messages) - 12 and isinstance(content, str):
+            if len(content) > max_old_assistant_chars:
+                message["content"] = content[:max_old_assistant_chars].rstrip() + " [older narration compacted]"
+
 def frame_msg(text: str, frame: str, win: str = "") -> dict[str, Any]:
     return {"role": "user", "_frame": True, "_win": win, "content": [
         {"type": "text", "text": text + (f" (window {win})" if win else "")},
@@ -423,6 +444,7 @@ async def run_job(job: dict[str, Any], slip: Slip, api: Api, emit_line: Any = No
         if frames:
             drop_old_frames(messages, cur_win)
             messages.append(frame_msg("Latest frame of the window:", frames[-1], cur_win))
+        compact_context(messages)
     if not done and os.environ.get("SLIP_HOOKS_LATE", "1") != "0":
         # Release the window (and slip_mcp's system-wide mouse/keyboard hooks) when the run ends
         # without slip_done: the warm server lives on for 30 min and kept them installed (12-18).
