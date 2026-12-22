@@ -3053,7 +3053,14 @@ class StreamAgent:
                 pre_thumb = await asyncio.to_thread(self._paste_thumb)
             except Exception:
                 pre_thumb = None
-        result, desc = await self.handle_act({"name": "act", "args": {"steps": steps}})
+        # A paste onto a board never navigates: skip the generic 1.5 s page-change wait.
+        # The pixel check below already waits for the drawing itself to appear.
+        quick = bool(board and pre_thumb is not None and os.environ.get("SLIP_PASTE_QUICK", "1") != "0")
+        self._board_paste = quick
+        try:
+            result, desc = await self.handle_act({"name": "act", "args": {"steps": steps}})
+        finally:
+            self._board_paste = False
         if board:
             await asyncio.sleep(0.3)
             landed = True
@@ -3080,6 +3087,10 @@ class StreamAgent:
                 # The act's own check ran before the board drew it: the paste is there.
                 result = {**result, "status": "advanced", "ok": True}
                 result.pop("reason", None)
+            if quick and str(result.get("status", "")) != "halted":
+                # The act's frame may predate the drawing: show the board as it is now.
+                await self._settle()
+                await self.send_frame()
             if landed:
                 await asyncio.to_thread(self._paste_remember)
             else:
@@ -5718,7 +5729,8 @@ class StreamAgent:
                 self._clicked_on = [f"{h} ({g})" if g else h for h, g in
                                     zip(self._clicked_on, grid_notes + [""] * len(self._clicked_on))]
         self._page_before = (await asyncio.to_thread(visible_text, self.root))[:80] if (
-            browser and actions and changes_view(actions[-1])) else None
+            browser and actions and changes_view(actions[-1])
+            and not getattr(self, "_board_paste", False)) else None
         try:
             import win32gui
             self._title_before = win32gui.GetWindowText(self.root) if self._page_before is not None else None
@@ -8419,7 +8431,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                         # 12-18 Krillion: a 7-round game hit the bar's 30-call cap at round 4. Loops are
                         # still stopped by the stall check and the timeout.
                         min_calls = int(os.environ.get("SLIP_MIN_CALLS", "60") or 0)
-                        outcome = await agent.run(args.goal, max_calls=max(args.max_steps, min_calls), timeout_s=args.timeout,
+                        outcome = await agent.run(args.goal, max_calls=max(args.max_steps, min_calls),
+                                                  timeout_s=_effective_session_timeout(args, voice),
                                                   expect_text=args.expect_text, persistent=voice,
                                                   mic=mic, speaker=speaker)
                     finally:
@@ -8474,6 +8487,11 @@ async def _run_cli(args: argparse.Namespace) -> int:
     return 0
 
 
+def _effective_session_timeout(args: argparse.Namespace, voice: bool) -> float:
+    """Keep live voice open until explicit stop; typed tasks retain the short safety timeout."""
+    return float(args.voice_timeout if voice else args.timeout)
+
+
 def main() -> int:
     import ctypes
     if os.environ.get("SLIP_PROF"):
@@ -8494,6 +8512,8 @@ def main() -> int:
     ap.add_argument("--high-res", action="store_true")
     ap.add_argument("--max-steps", type=int, default=12)
     ap.add_argument("--timeout", type=float, default=60.0)
+    ap.add_argument("--voice-timeout", type=float, default=24 * 60 * 60,
+                    help="Maximum live voice-session lifetime in seconds (default: 24 hours)")
     ap.add_argument("--model")
     ap.add_argument("--confirm", choices=["block", "countdown", "auto"], default="block",
                     help="send/delete/submit: block (default), a cancellable countdown, or auto (mock pages)")

@@ -556,6 +556,8 @@ impl App {
         sh.caption = String::new();
         sh.caption_at = Instant::now();
         sh.activity = String::new();
+        sh.transcript.clear();
+        sh.transcript_at = Instant::now();
     }
 
     fn show_bar(&mut self) {
@@ -708,8 +710,10 @@ impl App {
             sh.caption_at = Instant::now();
             sh.activity = String::new();
             sh.transcript = String::new();
+            sh.transcript_at = Instant::now();
             sh.pending_text.clear();
         }
+        self.input.clear();
         self.spawn_run(String::new(), self.target, true);
     }
 
@@ -1090,12 +1094,13 @@ impl App {
                         post();
                     } else if line.starts_with("[you] ") {
                         new_reply = true;              // only its latest reply is shown
-                        // A new request: the last task's answer ("Closed the Play Tutorial
-                        // popup.") no longer applies; it stayed up through the next task (12-19).
+                        // A new request: the previous spoken answer must not remain on screen.
                         let mut sh = shared.lock().unwrap();
                         sh.caption = String::new();
                         sh.card = false;
                         sh.activity = String::new();
+                        sh.transcript.clear();
+                        sh.transcript_at = Instant::now();
                         drop(sh);
                         post();
                     } else if line.starts_with("[nyx] ") {
@@ -1132,13 +1137,19 @@ impl App {
                     let _ = ch.wait();
                 }
                 sh.voice_on = false;
+                sh.transcript.clear();
+                sh.transcript_at = Instant::now();
                 if sh.state != HudState::Stopped {
-                    // Finished: straight back to the prompt ("Ask Nyx…"), no green "Done"
-                    // (12-18). The answer, if any, stays below it as the card.
-                    let _ = status;
+                    // Finished: return to the prompt; a timeout must not leave the old voice
+                    // transcript looking live after the microphone process has exited.
                     sh.state = HudState::Idle;
-                    sh.card = !answer.is_empty();
-                    sh.caption = answer;
+                    if voice && status == "timeout" && answer.is_empty() {
+                        sh.card = false;
+                        sh.caption = "Voice session ended · tap the mic to start again".to_string();
+                    } else {
+                        sh.card = !answer.is_empty();
+                        sh.caption = answer;
+                    }
                     sh.activity = String::new();
                     sh.caption_at = Instant::now();
                 }
