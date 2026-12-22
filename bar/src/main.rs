@@ -1531,7 +1531,7 @@ impl App {
             }
 
             // Subtle skin carousel arrows flank the orb; click to cycle without opening settings.
-            for (r, glyph) in [(self.skin_prev_rect, "\\u{E76B}"), (self.skin_next_rect, "\\u{E76C}")] {
+            for (r, glyph) in [(self.skin_prev_rect, "\u{E76B}"), (self.skin_next_rect, "\u{E76C}")] {
                 let cx = r.x + r.w * 0.5;
                 let cy = r.y + r.h * 0.5;
                 g.fill_ellipse(cx, cy, 13.0, 13.0, Color::rgba(1.0, 1.0, 1.0, 0.035));
