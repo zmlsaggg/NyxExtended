@@ -1270,7 +1270,7 @@ impl App {
         self.skin_next_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 12.0, ORB_CY - 15.0, 30.0, 30.0);
         self.lock_rect = Rect::new(w_dip * 0.5 + self.orb_radius * 0.42, ORB_CY + self.orb_radius * 0.42, 16.0, 16.0);
         self.resize_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 8.0, ORB_CY + self.orb_radius + 1.0, 18.0, 18.0);
-        self.loop_rect = Rect::new(pill_x + PILL_W - 126.0, PILL_Y + 7.0, 30.0, 32.0);
+        self.loop_rect = Rect::new(pill_x + PILL_W - 190.0, PILL_Y + 7.0, 30.0, 32.0);
 
         let btn_cy = PILL_Y + PILL_MIN_H * 0.5;
         let mic_cx = pill_x + PILL_W - 24.0;
@@ -1278,13 +1278,13 @@ impl App {
         let spk_cx = mic_cx - 36.0;
         self.spk_rect = Rect::new(spk_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
         if state == HudState::Working || voice_on {
-            let sb_cx = mic_cx - 72.0;
+            let sb_cx = mic_cx - 108.0;
             self.stop_rect = Rect::new(sb_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
         } else {
             self.stop_rect = Rect::default();
         }
         self.input_rect = if (state == HudState::Idle && !voice_on) || voice_on {
-            Rect::new(pill_x, PILL_Y, PILL_W - 160.0, pill_h)
+            Rect::new(pill_x, PILL_Y, PILL_W - 200.0, pill_h)
         } else { Rect::default() };
 
         // Measure downward-expanding caption box
