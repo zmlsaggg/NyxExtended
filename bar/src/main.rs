@@ -1963,7 +1963,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let x = (pt.x - app.pos.0) as f32 / scale;
                 let y = (pt.y - app.pos.1) as f32 / scale;
                 let over = app.visible && (app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y)
-                    || app.orb_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y));
+                    || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y)
+                    || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y));
                 let want_through = !over;
                 if want_through != app.click_through {
                     app.click_through = want_through;
