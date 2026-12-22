@@ -40,17 +40,53 @@
     },
     "Gemini API": {
       "prefix": "gemini-api",
-      "cmd": ["{python}", "{root}/nyx/api_brain.py", "--goal", "{goal}", "--window", "{window}",
-        "--sandbox", "{sandbox}", "--context", "{context}", "--confirm", "{confirm}",
-        "--base-url", "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "--model", "gemini-2.5-flash", "--key-env", "GEMINI_API_KEY"]
+      "cmd": [
+        "{python}",
+        "{root}/nyx/api_brain.py",
+        "--goal",
+        "{goal}",
+        "--window",
+        "{window}",
+        "--sandbox",
+        "{sandbox}",
+        "--context",
+        "{context}",
+        "--confirm",
+        "{confirm}",
+        "--base-url",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "--model",
+        "gemini-2.5-flash",
+        "--max-turns",
+        "200",
+        "--key-env",
+        "GEMINI_API_KEY"
+      ]
     },
     "Grok API": {
       "prefix": "grok-api",
-      "cmd": ["{python}", "{root}/nyx/api_brain.py", "--goal", "{goal}", "--window", "{window}",
-        "--sandbox", "{sandbox}", "--context", "{context}", "--confirm", "{confirm}",
-        "--base-url", "https://api.x.ai/v1", "--model", "grok-4-1-fast-reasoning",
-        "--key-env", "XAI_API_KEY"]
+      "cmd": [
+        "{python}",
+        "{root}/nyx/api_brain.py",
+        "--goal",
+        "{goal}",
+        "--window",
+        "{window}",
+        "--sandbox",
+        "{sandbox}",
+        "--context",
+        "{context}",
+        "--confirm",
+        "{confirm}",
+        "--base-url",
+        "https://api.x.ai/v1",
+        "--model",
+        "grok-4-1-fast-reasoning",
+        "--max-turns",
+        "200",
+        "--key-env",
+        "XAI_API_KEY"
+      ]
     },
     "DeepSeek": {
       "prefix": "deepseek",
@@ -69,6 +105,8 @@
         "{confirm}",
         "--model",
         "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+        "--max-turns",
+        "200",
         "--key-env",
         "FIREWORKS_API_KEY",
         "--reasoning-effort",
@@ -94,6 +132,8 @@
         "https://api.openai.com/v1",
         "--model",
         "gpt-4o",
+        "--max-turns",
+        "200",
         "--key-env",
         "OPENAI_API_KEY"
       ]
@@ -117,6 +157,8 @@
         "https://openrouter.ai/api/v1",
         "--model",
         "anthropic/claude-haiku-4.5",
+        "--max-turns",
+        "200",
         "--key-env",
         "OPENROUTER_API_KEY"
       ]
