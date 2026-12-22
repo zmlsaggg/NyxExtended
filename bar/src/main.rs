@@ -853,6 +853,18 @@ impl App {
         self.save_skin(ORB_SKINS[j]);
     }
 
+    fn save_provider(&mut self, provider: &str) {
+        if !["Gemini Live", "OpenAI Realtime", "Grok Voice"].contains(&provider) { return; }
+        self.voice_provider = provider.to_string();
+        let path = self.settings_path();
+        let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or(serde_json::json!({}));
+        v["voice_provider"] = self.voice_provider.clone().into();
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+
     fn submit(&mut self) {
         if let Some(ki) = self.editing_key.take() {
             let val = self.input.trim().to_string();
@@ -879,6 +891,16 @@ impl App {
         if let Some(name) = goal.strip_prefix("/skin ") {
             let found = ORB_SKINS.iter().find(|s| s.eq_ignore_ascii_case(name.trim())).copied();
             if let Some(name) = found { self.save_skin(name); }
+            self.input.clear(); self.editing = false; self.give_back_focus(); return;
+        }
+        if let Some(name) = goal.strip_prefix("/provider ") {
+            let provider = match name.trim().to_ascii_lowercase().as_str() {
+                "gemini" | "gemini live" => Some("Gemini Live"),
+                "openai" | "openai realtime" => Some("OpenAI Realtime"),
+                "grok" | "grok voice" | "xai" => Some("Grok Voice"),
+                _ => None,
+            };
+            if let Some(provider) = provider { self.save_provider(provider); }
             self.input.clear(); self.editing = false; self.give_back_focus(); return;
         }
         if goal.is_empty() {
@@ -1378,7 +1400,7 @@ impl App {
         let act_label = act_word.filter(|_| state == HudState::Working)
             .map(|w| format!("{w}\u{2026}"));
         let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
-        let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk or click to type".to_string());
+        let voice_label: String = act_label.clone().unwrap_or_else(|| "LIVE · talk or click field to type · Enter sends".to_string());
 
         // Nocturne liquid-glass orb palettes
         let (acc_a, acc_b, orb_mode) = if voice_on {
@@ -1472,7 +1494,7 @@ impl App {
                     } else if editing {
                         "Type a task and press Enter…"
                     } else {
-                        if hotkey_f8() { "Ask Nyx…  (F8 · Shift+F8 or the mic to talk)" } else { "Ask Nyx…  (Ctrl+Space · Ctrl+Shift+Space or the mic to talk)" }
+                        if hotkey_f8() { "Ask Nyx…  (F8 · /settings · /skin next)" } else { "Ask Nyx…  (Ctrl+Space · /settings · /skin next)" }
                     };
                     g.draw_text(
                         hint,
