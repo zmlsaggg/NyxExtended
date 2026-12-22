@@ -223,6 +223,8 @@ struct App {
     cap_rect: Rect,
     orb_rect: Rect,
     copy_rect: Rect,                  // answer card: Copy pill
+    skin_prev_rect: Rect,
+    skin_next_rect: Rect,
     copied_at: Option<Instant>,
     root_dir: PathBuf,
     shared: Arc<Mutex<Shared>>,
@@ -495,7 +497,7 @@ impl App {
         // Plain rectangles around the glass (rounded regions are jagged and cut the glass's
         // anti-aliased corners, 12-18); only the orb is round.
         for (r, pad, ellipse) in [(self.orb_rect, 10.0f32, true), (self.pill_rect, 6.0, false),
-                                  (self.cap_rect, 6.0, false)] {
+                                  (self.cap_rect, 6.0, false), (self.skin_prev_rect, 2.0, true), (self.skin_next_rect, 2.0, true)] {
             if r.w > 1.0 && r.h > 1.0 {
                 let rad = ((r.h + pad * 2.0).min(56.0) * s).round() as i32;
                 parts.push([((r.x - pad) * s).floor() as i32, ((r.y - pad) * s).floor() as i32,
@@ -593,7 +595,8 @@ impl App {
                 self.input.clear();
                 self.cap_h = 0.0;
                 self.copied_at = None;
-                self.prewarm(self.target);
+                // The Python agent imports the screen/audio stack. Keep that warm-up off the
+                // first user interaction: the process is started at app launch instead.
                 if !film() {
                     self.allow_focus(true);
                     let _ = SetForegroundWindow(self.hwnd);
@@ -831,6 +834,38 @@ impl App {
         }
     }
 
+    fn save_skin(&mut self, next: &str) {
+        if !ORB_SKINS.contains(&next) { return; }
+        self.orb_skin = next.to_string();
+        let path = self.settings_path();
+        let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or(serde_json::json!({}));
+        v["orb_skin"] = self.orb_skin.clone().into();
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+        if let Some(st) = self.settings.as_mut() { st.5 = self.orb_skin.clone(); }
+    }
+
+    fn cycle_skin(&mut self, back: bool) {
+        let i = ORB_SKINS.iter().position(|s| *s == self.orb_skin).unwrap_or(0);
+        let n = ORB_SKINS.len();
+        let j = if back { (i + n - 1) % n } else { (i + 1) % n };
+        self.save_skin(ORB_SKINS[j]);
+    }
+
+    fn save_provider(&mut self, provider: &str) {
+        if !["Gemini Live", "OpenAI Realtime", "Grok Voice"].contains(&provider) { return; }
+        self.voice_provider = provider.to_string();
+        let path = self.settings_path();
+        let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or(serde_json::json!({}));
+        v["voice_provider"] = self.voice_provider.clone().into();
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+
     fn submit(&mut self) {
         if let Some(ki) = self.editing_key.take() {
             let val = self.input.trim().to_string();
@@ -846,6 +881,28 @@ impl App {
             self.input.clear();
             if self.settings.is_some() { self.settings = None; } else { self.open_settings(); }
             return;
+        }
+        let skin_command = goal.to_ascii_lowercase();
+        if skin_command == "/skin next" || skin_command == "/skin +" || skin_command == "next skin" || skin_command == "следующий скин" {
+            self.cycle_skin(false); self.input.clear(); self.editing = false; self.give_back_focus(); return;
+        }
+        if skin_command == "/skin prev" || skin_command == "/skin -" || skin_command == "previous skin" || skin_command == "предыдущий скин" {
+            self.cycle_skin(true); self.input.clear(); self.editing = false; self.give_back_focus(); return;
+        }
+        if let Some(name) = goal.strip_prefix("/skin ") {
+            let found = ORB_SKINS.iter().find(|s| s.eq_ignore_ascii_case(name.trim())).copied();
+            if let Some(name) = found { self.save_skin(name); }
+            self.input.clear(); self.editing = false; self.give_back_focus(); return;
+        }
+        if let Some(name) = goal.strip_prefix("/provider ") {
+            let provider = match name.trim().to_ascii_lowercase().as_str() {
+                "gemini" | "gemini live" => Some("Gemini Live"),
+                "openai" | "openai realtime" => Some("OpenAI Realtime"),
+                "grok" | "grok voice" | "xai" => Some("Grok Voice"),
+                _ => None,
+            };
+            if let Some(provider) = provider { self.save_provider(provider); }
+            self.input.clear(); self.editing = false; self.give_back_focus(); return;
         }
         if goal.is_empty() {
             self.settings = None;
@@ -1176,6 +1233,8 @@ impl App {
         };
         self.pill_rect = Rect::new(pill_x, PILL_Y, PILL_W, pill_h);
         self.orb_rect = Rect::new(w_dip * 0.5 - ORB_R - 8.0, ORB_CY - ORB_R - 8.0, (ORB_R + 8.0) * 2.0, (ORB_R + 8.0) * 2.0);
+        self.skin_prev_rect = Rect::new(w_dip * 0.5 - 76.0, ORB_CY - 15.0, 30.0, 30.0);
+        self.skin_next_rect = Rect::new(w_dip * 0.5 + 46.0, ORB_CY - 15.0, 30.0, 30.0);
 
         let btn_cy = PILL_Y + PILL_MIN_H * 0.5;
         let mic_cx = pill_x + PILL_W - 24.0;
@@ -1342,7 +1401,7 @@ impl App {
         let act_label = act_word.filter(|_| state == HudState::Working)
             .map(|w| format!("{w}\u{2026}"));
         let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
-        let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk or click to type".to_string());
+        let voice_label: String = act_label.clone().unwrap_or_else(|| "LIVE · talk or click field to type · Enter sends".to_string());
 
         // Nocturne liquid-glass orb palettes
         let (acc_a, acc_b, orb_mode) = if voice_on {
@@ -1436,7 +1495,7 @@ impl App {
                     } else if editing {
                         "Type a task and press Enter…"
                     } else {
-                        if hotkey_f8() { "Ask Nyx…  (F8 · Shift+F8 or the mic to talk)" } else { "Ask Nyx…  (Ctrl+Space · Ctrl+Shift+Space or the mic to talk)" }
+                        if hotkey_f8() { "Ask Nyx…  (F8 · /settings · /skin next)" } else { "Ask Nyx…  (Ctrl+Space · /settings · /skin next)" }
                     };
                     g.draw_text(
                         hint,
@@ -1471,6 +1530,18 @@ impl App {
                     }
                 }
             }
+
+            // Subtle skin carousel arrows flank the orb; click to cycle without opening settings.
+            for (r, glyph) in [(self.skin_prev_rect, "\u{E76B}"), (self.skin_next_rect, "\u{E76C}")] {
+                let cx = r.x + r.w * 0.5;
+                let cy = r.y + r.h * 0.5;
+                g.fill_ellipse(cx, cy, 13.0, 13.0, Color::rgba(1.0, 1.0, 1.0, 0.035));
+                g.draw_text(glyph, &g.fonts.icon, r, Color::rgba(0.82, 0.86, 0.96, 0.42));
+            }
+            // Current skin name makes the carousel discoverable.
+            g.draw_text(&self.orb_skin, &g.fonts.small,
+                Rect::new(w_dip * 0.5 - 38.0, ORB_CY + ORB_R + 7.0, 76.0, 16.0),
+                Color::rgba(0.78, 0.82, 0.92, 0.55));
 
             // Mic button
             let mcx = mic_rect.x + mic_rect.w * 0.5;
@@ -1599,7 +1670,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (sx - app.pos.0) as f32 / scale;
             let y = (sy - app.pos.1) as f32 / scale;
-            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) {
+            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
@@ -1612,7 +1683,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (pt.x - app.pos.0) as f32 / scale;
             let y = (pt.y - app.pos.1) as f32 / scale;
             let id = if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
                 IDC_HAND
             } else if app.input_rect.contains(x, y) {
                 IDC_IBEAM
@@ -1643,6 +1714,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
             if let Some((_, kind, dir)) = app.settings_rows.iter().find(|r| r.0.contains(x, y)).cloned() {
                 app.cycle_setting(kind, dir == "<");
+            } else if app.skin_prev_rect.contains(x, y) {
+                app.cycle_skin(true);
+            } else if app.skin_next_rect.contains(x, y) {
+                app.cycle_skin(false);
             } else if app.copy_rect.contains(x, y) {
                 let text = app.shared.lock().unwrap().caption.clone();
                 set_clipboard(&text);
@@ -1869,6 +1944,7 @@ fn main() -> windows::core::Result<()> {
         let mut gfx = Gfx::new(hwnd, px_w as u32, px_h as u32)?;
         gfx.capture_backdrop(pos_x, pos_y, px_w as u32, px_h as u32);
 
+        let initial_target = pick_target(GetForegroundWindow(), hwnd);
         let mut app = Box::new(App {
             hwnd,
             gfx,
@@ -1903,7 +1979,7 @@ fn main() -> windows::core::Result<()> {
                 .filter(|s| ORB_SKINS.contains(&s.as_str())).unwrap_or_else(|| "Nyx".to_string()),
             settings_rows: Vec::new(),
             devices: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
-            target: None,
+            target: initial_target,
             cap_h: 0.0,
             pill_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -1916,6 +1992,8 @@ fn main() -> windows::core::Result<()> {
             cap_rect: Rect::default(),
             orb_rect: Rect::default(),
             copy_rect: Rect::default(),
+            skin_prev_rect: Rect::default(),
+            skin_next_rect: Rect::default(),
             copied_at: None,
             root_dir: nyx_root(),
             shared: Arc::new(Mutex::new(Shared {
@@ -1934,6 +2012,9 @@ fn main() -> windows::core::Result<()> {
         });
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
+        // Start importing Python's Windows capture/audio stack while the HUD is already
+        // appearing, so the first task does not pay the cold-start cost.
+        if !film() { app.prewarm(app.target); }
         // Ctrl+Space opens the bar, Ctrl+Shift+Space talks (SLIP_HOTKEY_F8=1: F8 / Shift+F8).
         let (key, base) = if hotkey_f8() { (VK_F8, 0) } else { (VK_SPACE, MOD_CONTROL.0) };
         let _ = RegisterHotKey(Some(hwnd), HOTKEY_TOGGLE, HOT_KEY_MODIFIERS(base | MOD_NOREPEAT.0), key);
