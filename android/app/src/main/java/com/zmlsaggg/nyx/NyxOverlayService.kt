@@ -304,10 +304,10 @@ class NyxOverlayService : Service() {
                     if (answer.actions.isEmpty()) {
                         append("Действий не требуется.")
                     } else {
-                        answer.actions.forEachIndexed { index, action ->
+                        for ((index, action) in answer.actions.withIndex()) {
                             val outcome = executeAction(bridge, action)
                             append("${index + 1}. ${action.type}: ${if (outcome.first) "выполнено" else "не выполнено"} — ${outcome.second}")
-                            if (!outcome.first) return@forEachIndexed
+                            if (!outcome.first) break
                         }
                     }
                 }
