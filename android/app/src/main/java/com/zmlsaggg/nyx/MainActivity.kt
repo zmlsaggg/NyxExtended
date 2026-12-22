@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var permissionsStatus: TextView
 
     private val providers = listOf("Gemini", "OpenAI", "Grok", "OpenRouter")
+    private var providerInitialized = false
+    private var lastProvider = "Gemini"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -143,7 +145,12 @@ class MainActivity : Activity() {
         provider.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                applyProviderDefaults(providers[position], onlyIfBlank = true)
+                val selected = providers[position]
+                if (providerInitialized && selected != lastProvider) {
+                    applyProviderDefaults(selected, onlyIfBlank = false)
+                }
+                lastProvider = selected
+                providerInitialized = true
             }
         }
     }
