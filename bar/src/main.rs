@@ -227,10 +227,17 @@ struct App {
     skin_next_rect: Rect,
     lock_rect: Rect,
     resize_rect: Rect,
-    loop_rect: Rect,
+    settings_rect: Rect,
     orb_radius: f32,
     locked: bool,
     repeat_enabled: bool,
+    bg_style: String,
+    multi_window: bool,
+    allow_user_clicks: bool,
+    wake_word: bool,
+    is_multi_child: bool,
+    multi_children: Vec<Child>,
+    orb_pulse_at: Option<Instant>,
     custom_pos: bool,
     drag_mode: u8, // 0 none, 1 move widget, 2 resize orb
     drag_start: (i32, i32),
@@ -239,6 +246,14 @@ struct App {
     copied_at: Option<Instant>,
     root_dir: PathBuf,
     shared: Arc<Mutex<Shared>>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for child in self.multi_children.drain(..) {
+            kill_tree(child.id());
+        }
+    }
 }
 
 /// Answer card text: "Headline — detail" (the model is asked for that shape).
@@ -478,6 +493,8 @@ impl App {
             .arg("--timeout")
             .arg(if voice { "900" } else { "240" })
             .env("PYTHONIOENCODING", "utf-8")
+            .env("SLIP_ALLOW_USER_CLICKS", if self.allow_user_clicks { "1" } else { "0" })
+            .env("SLIP_WAKE_WORD", if self.wake_word { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -491,6 +508,7 @@ impl App {
     fn prewarm(&self, target: Option<HWND>) {
         self.drop_warm();
         let mut cmd = self.build_cmd(target, false);
+        if self.repeat_enabled { cmd.arg("--repeat"); }
         cmd.arg("--goal-stdin");
         if let Ok(ch) = cmd.spawn() {
             let tid = target.map(|h| h.0 as isize).unwrap_or(0);
@@ -509,7 +527,7 @@ impl App {
         // anti-aliased corners, 12-18); only the orb is round.
         for (r, pad, ellipse) in [(self.orb_rect, 10.0f32, true), (self.pill_rect, 6.0, false),
                                   (self.cap_rect, 6.0, false), (self.skin_prev_rect, 2.0, true), (self.skin_next_rect, 2.0, true),
-                                  (self.lock_rect, 1.0, true), (self.resize_rect, 1.0, true), (self.loop_rect, 2.0, true)] {
+                                  (self.lock_rect, 1.0, true), (self.resize_rect, 1.0, true), (self.settings_rect, 2.0, true)] {
             if r.w > 1.0 && r.h > 1.0 {
                 let rad = ((r.h + pad * 2.0).min(56.0) * s).round() as i32;
                 parts.push([((r.x - pad) * s).floor() as i32, ((r.y - pad) * s).floor() as i32,
@@ -654,16 +672,36 @@ impl App {
         v["widget_locked"] = self.locked.into();
         v["orb_radius"] = self.orb_radius.into();
         v["repeat_enabled"] = self.repeat_enabled.into();
-        if self.custom_pos {
+        v["bg_style"] = self.bg_style.clone().into();
+        v["multi_window"] = self.multi_window.into();
+        v["allow_user_clicks"] = self.allow_user_clicks.into();
+        v["wake_word"] = self.wake_word.into();
+        if self.custom_pos && !self.is_multi_child {
             v["widget_x"] = self.pos.0.into();
             v["widget_y"] = self.pos.1.into();
         }
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }
 
-    fn toggle_repeat(&mut self) {
-        self.repeat_enabled = !self.repeat_enabled;
-        self.persist_widget_settings();
+    fn sync_multi_windows(&mut self) {
+        if self.is_multi_child { return; }
+        if self.multi_window {
+            if self.multi_children.is_empty() {
+                if let Ok(exe) = std::env::current_exe() {
+                    for slot in 1..=2 {
+                        let mut cmd = Command::new(&exe);
+                        cmd.env("NYX_MULTITASK_CHILD", "1")
+                            .env("NYX_WIDGET_STACK_INDEX", slot.to_string())
+                            .creation_flags(CREATE_NO_WINDOW);
+                        if let Ok(child) = cmd.spawn() { self.multi_children.push(child); }
+                    }
+                }
+            }
+        } else {
+            for child in self.multi_children.drain(..) {
+                kill_tree(child.id());
+            }
+        }
     }
 
     fn toggle_silent(&mut self) {
@@ -806,8 +844,8 @@ impl App {
 
     /// Step a setting to the next (or previous) choice; "" in the list is the default.
     fn cycle_setting(&mut self, kind: u8, back: bool) {
-        if kind >= 10 {
-            let idx = (kind - 10) as usize;
+        if kind >= 20 {
+            let idx = (kind - 20) as usize;
             if idx < KEY_SLOTS.len() {
                 self.editing_key = Some(idx);
                 self.input.clear();
@@ -824,8 +862,6 @@ impl App {
         let voices: Vec<String> = VOICES.iter().map(|s| s.to_string()).collect();
         let skins: Vec<String> = ORB_SKINS.iter().map(|s| s.to_string()).collect();
         let Some(st) = self.settings.as_ref() else { return };
-        // Choices come from brains.json via results/brain_options.json (filtered to available keys/CLIs);
-        // the first entry is Gemini Live, which is the default ("").
         let brains: Vec<String> = std::fs::read_to_string(self.root_dir.join("results").join("brain_options.json")).ok()
             .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
             .map(|v| v.into_iter().skip(1).collect())
@@ -836,9 +872,14 @@ impl App {
             4 => (vec!["Never".to_string(), "Go ahead".to_string(), "Bypass".to_string()], self.perms.clone()),
             5 => (skins, st.5.clone()),
             6 => (vec!["Gemini Live".to_string(), "OpenAI Realtime".to_string(), "Grok Voice".to_string()], self.voice_provider.clone()),
+            7 => (vec!["Matte".to_string(), "Glass".to_string(), "Crystal".to_string()], self.bg_style.clone()),
+            8 => (vec!["Off".to_string(), "On".to_string()], if self.repeat_enabled { "On" } else { "Off" }.to_string()),
+            9 => (vec!["Off".to_string(), "On".to_string()], if self.multi_window { "On" } else { "Off" }.to_string()),
+            10 => (vec!["Off".to_string(), "On".to_string()], if self.allow_user_clicks { "On" } else { "Off" }.to_string()),
+            11 => (vec!["Off".to_string(), "On".to_string()], if self.wake_word { "On" } else { "Off" }.to_string()),
             _ => return,
         };
-        let mut all = if kind == 5 || kind == 6 { Vec::new() } else { vec![String::new()] };
+        let mut all = if matches!(kind, 5 | 6 | 7 | 8 | 9 | 10 | 11) { Vec::new() } else { vec![String::new()] };
         all.extend(list);
         let i = all.iter().position(|x| *x == cur).unwrap_or(0);
         let n = all.len();
@@ -853,9 +894,14 @@ impl App {
                 0 => st.2 = name, 1 => st.3 = name, 2 => st.4 = name,
                 3 => self.brain = name, 4 => self.perms = name,
                 5 => { st.5 = name.clone(); self.orb_skin = name; },
-                6 => self.voice_provider = name, _ => return,
+                6 => self.voice_provider = name,
+                7 => self.bg_style = name,
+                8 => self.repeat_enabled = name == "On",
+                9 => self.multi_window = name == "On",
+                10 => self.allow_user_clicks = name == "On",
+                11 => self.wake_word = name == "On",
+                _ => return,
             }
-            // Merge into the file so keys the agent or other tools keep there survive.
             let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
                 .and_then(|t| serde_json::from_str(&t).ok()).filter(|v: &serde_json::Value| v.is_object())
                 .unwrap_or(serde_json::json!({}));
@@ -866,8 +912,16 @@ impl App {
             v["brain"] = self.brain.clone().into();
             v["voice_provider"] = self.voice_provider.clone().into();
             v["permissions"] = (match self.perms.as_str() { "Never" => "never", "Go ahead" => "auto", "Bypass" => "bypass", _ => "ask" }).into();
-            let _ = std::fs::write(self.settings_path(), serde_json::to_string_pretty(&v).unwrap_or_default());
+            let _ = std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default());
+        } else {
+            return;
         }
+        self.persist_widget_settings();
+        if matches!(kind, 8 | 10 | 11) {
+            self.drop_warm();
+            self.prewarm(self.target);
+        }
+        if kind == 9 { self.sync_multi_windows(); }
     }
 
     fn save_skin(&mut self, next: &str) {
@@ -1225,6 +1279,9 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
         let t = self.t0.elapsed().as_secs_f32();
+        if self.orb_pulse_at.map(|at| at.elapsed().as_secs_f32() > 0.85).unwrap_or(false) {
+            self.orb_pulse_at = None;
+        }
         // Nocturne morph forms (gpu.rs Form order) for what the agent is doing.
         // The particles morph with what it is doing right now.
         // 12-18: the idle swirl is the one he likes; thinking, waiting, checking and finding use it.
@@ -1279,17 +1336,18 @@ impl App {
         };
         self.pill_rect = Rect::new(pill_x, PILL_Y, PILL_W, pill_h);
         self.orb_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 8.0, ORB_CY - self.orb_radius - 8.0, (self.orb_radius + 8.0) * 2.0, (self.orb_radius + 8.0) * 2.0);
-        self.skin_prev_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 42.0, ORB_CY - 15.0, 30.0, 30.0);
-        self.skin_next_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 12.0, ORB_CY - 15.0, 30.0, 30.0);
+        self.skin_prev_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 20.0, ORB_CY - 7.0, 14.0, 14.0);
+        self.skin_next_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 6.0, ORB_CY - 7.0, 14.0, 14.0);
         self.lock_rect = Rect::new(w_dip * 0.5 + self.orb_radius * 0.42, ORB_CY + self.orb_radius * 0.42, 16.0, 16.0);
         self.resize_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 8.0, ORB_CY + self.orb_radius + 1.0, 18.0, 18.0);
-        self.loop_rect = Rect::new(pill_x + PILL_W - 190.0, PILL_Y + 7.0, 30.0, 32.0);
 
         let btn_cy = PILL_Y + PILL_MIN_H * 0.5;
         let mic_cx = pill_x + PILL_W - 24.0;
         self.mic_rect = Rect::new(mic_cx - 16.0, btn_cy - 16.0, 32.0, 32.0);
         let spk_cx = mic_cx - 36.0;
         self.spk_rect = Rect::new(spk_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
+        let settings_cx = spk_cx - 36.0;
+        self.settings_rect = Rect::new(settings_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
         if state == HudState::Working || voice_on {
             let sb_cx = mic_cx - 108.0;
             self.stop_rect = Rect::new(sb_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
@@ -1326,6 +1384,11 @@ impl App {
                 (3u8, "Brain", if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
                 (4u8, "Permissions", if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
                 (5u8, "Orb skin", skin.clone(), false),
+                (7u8, "Panel background", self.bg_style.clone(), false),
+                (8u8, "Repeat after success", if self.repeat_enabled { "On" } else { "Off" }.into(), false),
+                (9u8, "Multi-task windows", if self.multi_window { "On" } else { "Off" }.into(), false),
+                (10u8, "Allow manual mouse", if self.allow_user_clicks { "On" } else { "Off" }.into(), false),
+                (11u8, "Wake name mode", if self.wake_word { "On" } else { "Off" }.into(), false),
             ];
             for (ki, (label, _, _)) in KEY_SLOTS.iter().enumerate() {
                 let status = if editing_key_now == Some(ki) {
@@ -1335,7 +1398,7 @@ impl App {
                 } else {
                     "Not set  \u{00B7}  click to add".to_string()
                 };
-                all_rows.push((10u8 + ki as u8, label, status, true));
+                all_rows.push((20u8 + ki as u8, label, status, true));
             }
             let max_vis = 5usize;
             let start = scroll_now.min(all_rows.len().saturating_sub(max_vis));
@@ -1476,8 +1539,10 @@ impl App {
             accent_a: acc_a,
             accent_b: { let _ = acc_b; form_tint },
             back_info: [0.0, 0.0, 0.0, 1.0],
-            form: [self.form.0 as f32, self.form.1 as f32, morph_k, 0.0],
-            aux: [if running { 1.0 } else { 0.0 }, if card.is_some() { 1.0 } else { 0.0 }, orb_skin_id(&self.orb_skin), 0.0],
+            form: [self.form.0 as f32, self.form.1 as f32, morph_k,
+                   self.orb_pulse_at.map(|at| (1.0 - at.elapsed().as_secs_f32() / 0.85).clamp(0.0, 1.0)).unwrap_or(0.0)],
+            aux: [if running { 1.0 } else { 0.0 }, if card.is_some() { 1.0 } else { 0.0 },
+                  orb_skin_id(&self.orb_skin), match self.bg_style.as_str() { "Glass" => 1.0, "Crystal" => 2.0, _ => 0.0 }],
         };
         let copied = self.copied_at.map(|c| c.elapsed().as_secs_f32() < 1.6).unwrap_or(false);
         let copy_rect = self.copy_rect;
@@ -1544,7 +1609,18 @@ impl App {
                     } else if editing {
                         "Type a task and press Enter…"
                     } else {
-                        if hotkey_f8() { "Ask Nyx…  (F8 · /settings · /skin next)" } else { "Ask Nyx…  (Ctrl+Space · /settings · /skin next)" }
+                        let ask = match self.orb_skin.as_str() {
+                            "Alice" => "Ask Alice",
+                            "Cortana" => "Ask Cortana",
+                            "Siri" => "Ask Siri",
+                            "Alexa" => "Ask Alexa",
+                            "Google Assistant" => "Ask Google",
+                            "Bixby" => "Ask Bixby",
+                            _ => "Ask Nyx",
+                        };
+                        hint_owned = format!("{}…  ({})", ask,
+                            if hotkey_f8() { "F8 · settings" } else { "Ctrl+Space · settings" });
+                        hint_owned.as_str()
                     };
                     g.draw_text(
                         hint,
@@ -1584,8 +1660,8 @@ impl App {
             for (r, glyph) in [(self.skin_prev_rect, "\u{E76B}"), (self.skin_next_rect, "\u{E76C}")] {
                 let cx = r.x + r.w * 0.5;
                 let cy = r.y + r.h * 0.5;
-                g.fill_ellipse(cx, cy, 13.0, 13.0, Color::rgba(1.0, 1.0, 1.0, 0.035));
-                g.draw_text(glyph, &g.fonts.icon, r, Color::rgba(0.82, 0.86, 0.96, 0.42));
+                g.fill_ellipse(cx, cy, 6.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.025));
+                g.draw_text(glyph, &g.fonts.status, r, Color::rgba(0.82, 0.86, 0.96, 0.48));
             }
             // Current skin name makes the carousel discoverable.
             g.draw_text(&self.orb_skin, &g.fonts.small,
@@ -1599,10 +1675,11 @@ impl App {
             if !self.locked {
                 g.draw_text("\u{E8A7}", &g.fonts.icon, self.resize_rect, Color::rgba(0.86, 0.90, 1.0, 0.42));
             }
-            // Repeat toggle for typed driver/API brains; the Stop control remains the hard cancel.
-            let loop_col = if self.repeat_enabled { Color::rgba(0.40, 0.88, 0.72, 0.95) } else { Color::rgba(0.72, 0.76, 0.86, 0.46) };
-            g.fill_ellipse(self.loop_rect.x + 15.0, self.loop_rect.y + 16.0, 12.0, 12.0, Color::rgba(1.0, 1.0, 1.0, if self.repeat_enabled { 0.12 } else { 0.035 }));
-            g.draw_text("\u{21BB}", &g.fonts.status, self.loop_rect, loop_col);
+            // Settings replaces the always-visible repeat toggle.
+            g.fill_ellipse(self.settings_rect.x + 15.0, self.settings_rect.y + 15.0, 12.0, 12.0,
+                           Color::rgba(1.0, 1.0, 1.0, 0.045));
+            g.draw_text("\u{E713}", &g.fonts.icon, self.settings_rect,
+                        Color::rgba(0.82, 0.87, 0.96, 0.72));
 
             // Mic button
             let mcx = mic_rect.x + mic_rect.w * 0.5;
@@ -1731,7 +1808,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (sx - app.pos.0) as f32 / scale;
             let y = (sy - app.pos.1) as f32 / scale;
-            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y) {
+            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.settings_rect.contains(x, y) {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
@@ -1748,7 +1825,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else if !app.locked && app.orb_rect.contains(x, y) {
                 IDC_SIZEALL
             } else if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.loop_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.settings_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
                 IDC_HAND
             } else if app.input_rect.contains(x, y) {
                 IDC_IBEAM
@@ -1777,8 +1854,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_LBUTTONUP if app.drag_mode != 0 => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let click = app.drag_mode == 1
+                && (pt.x - app.drag_start.0).abs() < 7
+                && (pt.y - app.drag_start.1).abs() < 7;
             app.drag_mode = 0;
             let _ = ReleaseCapture();
+            if click { app.orb_pulse_at = Some(Instant::now()); }
             app.persist_widget_settings();
             app.render();
             LRESULT(0)
@@ -1786,7 +1869,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let max_scroll = (7 + KEY_SLOTS.len()).saturating_sub(5);
+                let max_scroll = (12 + KEY_SLOTS.len()).saturating_sub(5);
                 if delta < 0 {
                     app.settings_scroll = (app.settings_scroll + 1).min(max_scroll);
                 } else if delta > 0 {
@@ -1803,8 +1886,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if app.lock_rect.contains(x, y) {
                 app.locked = !app.locked;
                 app.persist_widget_settings();
-            } else if app.loop_rect.contains(x, y) {
-                app.toggle_repeat();
+            } else if app.settings_rect.contains(x, y) {
+                app.open_settings();
             } else if app.resize_rect.contains(x, y) && !app.locked {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
@@ -1812,6 +1895,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 app.drag_start = (pt.x, pt.y);
                 app.drag_radius = app.orb_radius;
                 let _ = SetCapture(hwnd);
+            } else if app.orb_rect.contains(x, y) && app.locked {
+                app.orb_pulse_at = Some(Instant::now());
             } else if app.orb_rect.contains(x, y) && !app.locked {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
@@ -1977,7 +2062,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let y = (pt.y - app.pos.1) as f32 / scale;
                 let over = app.visible && (app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y)
                     || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y)
-                    || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y));
+                    || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.settings_rect.contains(x, y));
                 let want_through = !over;
                 if want_through != app.click_through {
                     app.click_through = want_through;
@@ -2029,6 +2114,26 @@ fn main() -> windows::core::Result<()> {
         let locked = ui_prefs.get("widget_locked").and_then(|v| v.as_bool()).unwrap_or(true);
         let orb_radius = ui_prefs.get("orb_radius").and_then(|v| v.as_f64()).unwrap_or(34.0).clamp(22.0, 72.0) as f32;
         let repeat_enabled = ui_prefs.get("repeat_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        let bg_style = ui_prefs.get("bg_style").and_then(|v| v.as_str())
+            .filter(|s| ["Matte", "Glass", "Crystal"].contains(s)).unwrap_or("Glass").to_string();
+        let multi_window = ui_prefs.get("multi_window").and_then(|v| v.as_bool()).unwrap_or(false);
+        let allow_user_clicks = ui_prefs.get("allow_user_clicks").and_then(|v| v.as_bool()).unwrap_or(false);
+        let wake_word = ui_prefs.get("wake_word").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_multi_child = std::env::var("NYX_MULTITASK_CHILD").map(|v| v == "1").unwrap_or(false);
+        let stack_slot = std::env::var("NYX_WIDGET_STACK_INDEX").ok()
+            .and_then(|v| v.parse::<i32>().ok()).unwrap_or(0).clamp(0, 2);
+        let mut multi_children: Vec<Child> = Vec::new();
+        if multi_window && !is_multi_child {
+            if let Ok(exe) = std::env::current_exe() {
+                for slot in 1..=2 {
+                    let mut cmd = Command::new(&exe);
+                    cmd.env("NYX_MULTITASK_CHILD", "1")
+                        .env("NYX_WIDGET_STACK_INDEX", slot.to_string())
+                        .creation_flags(CREATE_NO_WINDOW);
+                    if let Ok(child) = cmd.spawn() { multi_children.push(child); }
+                }
+            }
+        }
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = CreateWindowExW(
             ex,
@@ -2052,7 +2157,8 @@ fn main() -> windows::core::Result<()> {
         let px_w = (WIN_W as f32 * scale).round() as i32;
         let px_h = (WIN_H as f32 * scale).round() as i32;
         let pos_x = saved_widget_pos.map(|p| p.0 as i32).unwrap_or(mr.0 + (mr.2 - mr.0 - px_w) / 2);
-        let pos_y = saved_widget_pos.map(|p| p.1 as i32).unwrap_or(mr.1 + 8);
+        let base_y = saved_widget_pos.map(|p| p.1 as i32).unwrap_or(mr.1 + 8);
+        let pos_y = (base_y + stack_slot * 150).min(mr.3 - px_h - 8).max(mr.1 + 8);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), pos_x, pos_y, px_w, px_h, SWP_NOACTIVATE);
         // Hidden from capture only while the agent runs (so it never sees itself);
         // otherwise Win+Shift+S and screen recorders can capture the bar.
@@ -2112,10 +2218,17 @@ fn main() -> windows::core::Result<()> {
             skin_next_rect: Rect::default(),
             lock_rect: Rect::default(),
             resize_rect: Rect::default(),
-            loop_rect: Rect::default(),
+            settings_rect: Rect::default(),
             orb_radius,
             locked,
             repeat_enabled,
+            bg_style,
+            multi_window,
+            allow_user_clicks,
+            wake_word,
+            is_multi_child,
+            multi_children,
+            orb_pulse_at: None,
             custom_pos,
             drag_mode: 0,
             drag_start: (0, 0),
