@@ -107,12 +107,8 @@ pub struct Gfx {
 fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     let mut code = None;
     let mut errors = None;
-    // NYX_BAR_LOOK=glass: the old refracting glass bar. Default: slate (12-19).
-    let src = if std::env::var("NYX_BAR_LOOK").map(|v| v == "glass").unwrap_or(false) {
-        SHADER.to_string()
-    } else {
-        format!("#define SLATE 1\n{}", SHADER)
-    };
+    // Panel material is selected at runtime through HudParams.uAux.w.
+    let src = SHADER.to_string();
     let r = unsafe {
         D3DCompile(
             src.as_ptr() as *const _,
