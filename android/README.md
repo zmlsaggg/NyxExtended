@@ -1,33 +1,42 @@
 # Nyx for Android
 
-Nyx Android is a **native Android assistant client**, not an APK wrapper around the Windows executable. It runs as a movable floating widget over other apps and uses Android's own accessibility APIs to interact with the current screen.
+Nyx Android is a **native Android companion** to the Windows client. Its floating HUD now follows the PC layout: the animated Nyx orb sits above a single matte prompt pill, with the reply card expanding underneath only when Nyx has something to say. It is not a full-screen menu and does not replace the current app.
 
-## What works in this preview
+## HUD
 
-- Native Android launcher app and permission onboarding.
-- Floating Nyx orb above other applications. Drag the orb to move it; tap to open the command panel.
+- Animated Nocturne-style orb with glass volume, aurora filaments, specular rim, moving particles and the seven PC skin palettes.
+- Compact one-line `Ask Nyx…` input immediately below the orb.
+- Microphone dictation and send/stop control in the same prompt pill.
+- Working/voice/done/error orb states.
+- Expandable response card below the input, rather than a separate control menu.
+- Skin arrows and settings affordance around the orb; drag the orb to move the complete HUD.
+- Matte slate panel and fine outline follow the current Windows HUD's default look.
+
+## Android capabilities in this preview
+
 - Provider-backed natural-language command planning through OpenAI-compatible HTTPS chat-completions endpoints: Gemini, OpenAI, Grok and OpenRouter presets, with editable endpoint and model.
 - API key encryption at rest using an AES key held by Android Keystore.
 - Accessibility screen text inspection on request, not continuous screen recording.
 - System navigation actions: Back, Home, Recents, Notifications and Quick Settings.
 - Opening installed apps by their launcher label and jumping directly to common Android settings (Wi-Fi, Bluetooth, display, sound, battery, apps, notifications, location and Accessibility).
 - Clicking accessible controls by visible label, entering text into the currently focused editable field, scrolling and swiping.
-- Persistent foreground notification with an obvious stop/close control.
+- Android speech recognizer dictation into the prompt; this is voice-to-text, not yet the PC's realtime speech-to-speech session.
+- Persistent foreground notification while the floating HUD is running.
 
 ## Install / setup
 
-1. Download the Nyx-Android-preview-debug artifact from the latest successful [Android APK workflow](https://github.com/zmlsaggg/NyxExtended/actions/workflows/android-debug.yml). The APK is debug-signed for preview/sideloading.
+1. Download the `Nyx-Android-preview-debug` artifact from the latest successful [Android APK workflow](https://github.com/zmlsaggg/NyxExtended/actions/workflows/android-debug.yml). The APK is debug-signed for preview/sideloading.
 2. Install the APK. Android may ask you to allow installation from the browser or file manager that opened it.
-3. Open Nyx and choose a provider. Enter the provider's API key, then save. The key is encrypted with Android Keystore; it is not included in the APK or normal preferences.
+3. Open Nyx and choose a provider. Enter the provider's API key, then save. The key is encrypted with Android Keystore; it is not included in the APK or normal preferences. The floating HUD can also be started before an API key is configured.
 4. Tap **Enable screen control** and enable **Nyx — управление Android** in Android Accessibility settings.
-5. Tap **Allow display over other apps** and grant the overlay permission.
-6. Start the floating Nyx orb. Open it and type a command, for example:
-   - Открой YouTube
-   - Открой настройки Wi-Fi
-   - Открой быстрые настройки
-   - Найди кнопку Поиск и введи коты
-   - Прокрути вниз
-   - Нажми Bluetooth
+5. Tap **Allow display over other apps** and grant the overlay permission. Grant microphone permission to use dictation.
+6. Start the floating Nyx HUD. The orb and prompt pill remain visible together. Try:
+   - `Открой YouTube`
+   - `Открой настройки Wi-Fi`
+   - `Открой быстрые настройки`
+   - `Найди кнопку Поиск и введи коты`
+   - `Прокрути вниз`
+   - `Нажми Bluetooth`
 
 The AI provider is called directly from the phone over HTTPS. The visible accessibility text tree is included with the request so the model can identify controls on the active screen.
 
@@ -35,7 +44,7 @@ The AI provider is called directly from the phone over HTTPS. The visible access
 
 Nyx does not have root access and does not silently grant itself privileged permissions. Android remains in control of permission dialogs, protected screens and restricted settings. To protect the user, Nyx will not automatically activate controls whose labels indicate deleting data, sending/submitting, purchasing/paying, uninstalling, granting permissions or factory reset. Review those actions yourself.
 
-The current preview does **not** stream screenshots/video, run Gemini Live/OpenAI Realtime speech, automate games or bypass protected Android dialogs. It uses accessibility text and the provider API. A future MediaProjection feature would require a separate Android system-consent prompt.
+The current preview does **not** stream screenshots/video, run Gemini Live/OpenAI Realtime speech-to-speech, automate games or bypass protected Android dialogs. It uses accessibility text and the Android speech recognizer for dictation. A future MediaProjection feature would require a separate Android system-consent prompt.
 
 ## Build locally
 
@@ -48,6 +57,6 @@ gradle --no-daemon :app:assembleDebug
 
 APK output:
 
-android/app/build/outputs/apk/debug/app-debug.apk
+`android/app/build/outputs/apk/debug/app-debug.apk`
 
 The GitHub Actions workflow builds this APK on Android-module changes and uploads it as an artifact.
