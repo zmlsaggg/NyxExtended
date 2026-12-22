@@ -8303,7 +8303,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 if args.repeat:
                     say("working", f"Repeat cycle {cycle}")
                 out = await asyncio.to_thread(_brains.run_driver, brain, args.goal, root, confirm=args.confirm, status=say,
-                                              timeout_s=float(args.timeout), sandbox=args.sandbox or "",
+                                              timeout_s=(86400.0 if args.repeat else float(args.timeout)), sandbox=args.sandbox or "",
                                               context=memory_line(prior_mem, args.goal) if prior_mem else "")
                 entry = {"goal": args.goal, "status": out.get("status"), "answer": out.get("answer", ""),
                          "checklist": [], "base_goal": args.goal, "brain": brain}
