@@ -155,6 +155,35 @@ class NyxAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    fun openSetting(query: String): Boolean {
+        val value = query.lowercase()
+        val action = when {
+            value.contains("wifi") || value.contains("wi-fi") || value.contains("вайф") || value.contains("интернет") ->
+                Settings.ACTION_WIFI_SETTINGS
+            value.contains("bluetooth") || value.contains("блютуз") ->
+                Settings.ACTION_BLUETOOTH_SETTINGS
+            value.contains("display") || value.contains("экран") || value.contains("дисплей") ->
+                Settings.ACTION_DISPLAY_SETTINGS
+            value.contains("sound") || value.contains("звук") || value.contains("громк") ->
+                Settings.ACTION_SOUND_SETTINGS
+            value.contains("battery") || value.contains("батар") || value.contains("энерг") ->
+                Settings.ACTION_BATTERY_SAVER_SETTINGS
+            value.contains("apps") || value.contains("приложен") ->
+                Settings.ACTION_APPLICATION_SETTINGS
+            value.contains("notification") || value.contains("уведомлен") ->
+                Settings.ACTION_NOTIFICATION_SETTINGS
+            value.contains("location") || value.contains("геолокац") ->
+                Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            value.contains("accessibility") || value.contains("спец") ->
+                Settings.ACTION_ACCESSIBILITY_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        return try {
+            startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) { false }
+    }
+
     fun launchApp(query: String): Boolean {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return false
