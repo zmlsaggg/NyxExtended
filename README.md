@@ -125,8 +125,6 @@ Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, then type a request and press <kbd>Ent
 | Type <kbd>/settings</kbd> in the prompt | Change microphone, voice AI provider, API keys, brain, permissions and orb skin |
 | Unlock the orb | Drag Nyx to reposition it; drag the resize handle to change orb size |
 | Repeat control (↻) | Re-run the same typed API-brain task after each completed cycle; Stop ends the loop |
-| Unlock the orb | Drag Nyx to reposition it; drag the resize handle to change orb size |
-| Repeat control (↻) | Re-run the same typed API-brain task after each completed cycle; Stop ends the loop |
 | <kbd>F12</kbd>, <kbd>Esc</kbd> twice, or the stop button | Stop |
 | Move your mouse or type in that window | You take over, and Nyx stops |
 
