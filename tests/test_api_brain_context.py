@@ -1,3 +1,4 @@
+import json
 import pathlib
 import sys
 import unittest
@@ -22,6 +23,15 @@ class ContextCompactionTests(unittest.TestCase):
         api_brain.compact_context(messages)
         self.assertEqual(messages[0]["tool_calls"], calls)
         self.assertLess(len(messages[0]["content"]), 750)
+
+
+    def test_standard_api_brains_use_saved_provider_keys_and_vision_models(self):
+        config = json.loads((pathlib.Path(__file__).resolve().parents[1] / "nyx" / "brains.json").read_text(encoding="utf-8"))
+        self.assertIn("GEMINI_API_KEY", " ".join(config["drivers"]["Gemini API"]["cmd"]))
+        self.assertIn("gemini-2.5-flash", config["drivers"]["Gemini API"]["cmd"])
+        self.assertIn("XAI_API_KEY", " ".join(config["drivers"]["Grok API"]["cmd"]))
+        self.assertIn("grok-4-1-fast-reasoning", config["drivers"]["Grok API"]["cmd"])
+        self.assertEqual(api_brain._CRED_MAP["XAI_API_KEY"], "Nyx/xAI")
 
     def test_frame_pruning_keeps_latest_frame_for_two_windows(self):
         messages = [
