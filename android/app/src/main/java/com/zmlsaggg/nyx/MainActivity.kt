@@ -217,10 +217,6 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        if (NyxSecretStore.load(this).isNullOrBlank()) {
-            toast("Сначала добавь API key провайдера")
-            return
-        }
         val intent = Intent(this, NyxOverlayService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
         toast("Nyx запускается поверх приложений")
