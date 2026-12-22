@@ -1245,7 +1245,7 @@ impl App {
         let w_dip = WIN_W as f32;
         let pill_x = (w_dip - PILL_W) * 0.5;
         let text_left = pill_x + 20.0;
-        let right_reserve = if state == HudState::Working || voice_on { 118.0 } else { 84.0 };
+        let right_reserve = 200.0;
         let input_max_w = PILL_W - 20.0 - right_reserve;
 
         // Measure wrapped input height for downward expansion (masked as dots when entering an API key)
