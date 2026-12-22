@@ -7,7 +7,7 @@ on:
       - "android/**"
       - ".github/workflows/android-debug.yml"
   push:
-    branches: [main]
+    branches: ["**"]
     paths:
       - "android/**"
       - ".github/workflows/android-debug.yml"
