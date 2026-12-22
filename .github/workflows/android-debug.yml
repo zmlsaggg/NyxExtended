@@ -65,8 +65,9 @@ jobs:
           ### Install
           1. Download `Nyx-Android-v0.1.0-preview.apk` below.
           2. Install the APK on Android 8.0 (API 26) or newer.
-          3. Enable Nyx in Android Accessibility settings and grant microphone/overlay permissions as prompted.
-          4. Configure an AI provider and API key in Nyx settings.
+          3. Grant overlay permission to show the floating widget. Microphone permission is only needed for dictation.
+          4. You can add the AI provider key later; Nyx will show a direct setup action the first time a request needs a missing key.
+          5. Accessibility is optional until you ask Nyx to read or control the phone. Nyx will guide you to Android Accessibility settings when it is needed.
 
           This is a debug-signed preview build. To replace a differently signed earlier preview, uninstall the old app first; this erases its locally stored provider key and settings.
 

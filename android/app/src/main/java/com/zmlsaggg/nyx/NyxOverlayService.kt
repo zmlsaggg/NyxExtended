@@ -395,6 +395,7 @@ class NyxOverlayService : Service() {
             setStatus("Нужен API-ключ")
             appendReply("\n\nНе получилось отправить запрос: для обращения к AI нужен API-ключ выбранного провайдера.")
             showReplyAction("Добавить API-ключ") { openApiSettings() }
+            finishRun(error = true)
             return
         }
 

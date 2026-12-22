@@ -75,7 +75,6 @@ Return ONLY valid JSON, with this schema:
 Rules:
 - Use at most 3 actions and only the listed action types.
 - Use the screen tree to find visible controls. Prefer tap_text with the exact visible label for buttons and settings.
-- If android_accessibility_enabled is false, do not claim to see the screen or control the phone, and do not return device actions. You can still answer normal questions. If the request requires device control, explain that the user can enable Nyx in Android Accessibility settings and try again.
 - For opening an app, use open_app with its displayed app name.
 - type_text enters text only into the currently focused editable field; never submit a form on its own.
 - Do not click or activate controls for payments, purchases, sending messages/emails, deleting data, uninstalling, permissions, security, account changes, or factory reset. Explain that the user must review and confirm those manually.
@@ -84,7 +83,7 @@ Rules:
 - Keep the reply brief. Interpret Russian and English commands.
 """
 
-    fun ask(context: Context, prompt: String, visibleScreen: String, accessibilityAvailable: Boolean = true): NyxAgentResponse {
+    fun ask(context: Context, prompt: String, visibleScreen: String): NyxAgentResponse {
         val prefs = context.getSharedPreferences("nyx_android_settings", Context.MODE_PRIVATE)
         val endpoint = (prefs.getString("endpoint", "https://generativelanguage.googleapis.com/v1beta/openai") ?: "")
             .trim().trimEnd('/')
@@ -108,7 +107,6 @@ Rules:
             val userPayload = JSONObject()
                 .put("request", prompt)
                 .put("visible_android_screen", visibleScreen.take(6500))
-                .put("android_accessibility_enabled", accessibilityAvailable)
             val messages = JSONArray()
                 .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT.trimIndent()))
                 .put(JSONObject().put("role", "user").put("content", userPayload.toString()))
