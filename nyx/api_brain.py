@@ -87,6 +87,7 @@ _CRED_MAP = {
     "FIREWORKS_API_KEY": "Nyx/Fireworks",
     "OPENROUTER_API_KEY": "Nyx/OpenRouter",
     "ANTHROPIC_API_KEY": "Nyx/Anthropic",
+    "XAI_API_KEY": "Nyx/xAI",
 }
 
 
