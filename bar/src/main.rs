@@ -1730,8 +1730,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (pt.x - app.pos.0) as f32 / scale;
             let y = (pt.y - app.pos.1) as f32 / scale;
-            let id = if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
+            let id = if !app.locked && app.resize_rect.contains(x, y) {
+                IDC_SIZENWSE
+            } else if !app.locked && app.orb_rect.contains(x, y) {
+                IDC_SIZEALL
+            } else if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.loop_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
                 IDC_HAND
             } else if app.input_rect.contains(x, y) {
                 IDC_IBEAM
