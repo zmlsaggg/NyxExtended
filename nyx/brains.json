@@ -38,6 +38,20 @@
         "600s"
       ]
     },
+    "Gemini API": {
+      "prefix": "gemini-api",
+      "cmd": ["{python}", "{root}/nyx/api_brain.py", "--goal", "{goal}", "--window", "{window}",
+        "--sandbox", "{sandbox}", "--context", "{context}", "--confirm", "{confirm}",
+        "--base-url", "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "--model", "gemini-2.5-flash", "--key-env", "GEMINI_API_KEY"]
+    },
+    "Grok API": {
+      "prefix": "grok-api",
+      "cmd": ["{python}", "{root}/nyx/api_brain.py", "--goal", "{goal}", "--window", "{window}",
+        "--sandbox", "{sandbox}", "--context", "{context}", "--confirm", "{confirm}",
+        "--base-url", "https://api.x.ai/v1", "--model", "grok-4-1-fast-reasoning",
+        "--key-env", "XAI_API_KEY"]
+    },
     "DeepSeek": {
       "prefix": "deepseek",
       "cmd": [
