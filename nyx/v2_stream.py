@@ -5053,7 +5053,10 @@ class StreamAgent:
 
     async def handle_act(self, call: Any, early: bool = False) -> tuple[dict[str, Any], str]:
         assert self.payload is not None
-        if getattr(self, "_wake_word_enabled", False) and not getattr(self, "_wake_armed", False):
+        if (getattr(self, "_wake_word_enabled", False)
+                and (not getattr(self, "_wake_armed", False)
+                     or time.monotonic() > getattr(self, "_wake_expires_at", 0.0))):
+            self._wake_armed = False
             return ({"ok": False, "status": "wake_word_required",
                      "message": "Wake-name mode is armed only after the user says Nyx, Cortana or Alice. "
                                 "Do not perform any desktop action yet.", **self._anchor()},
@@ -7574,7 +7577,10 @@ class StreamAgent:
                                 break
                             name = _get(call, "name", "")
                             if (getattr(self, "_wake_word_enabled", False)
-                                    and not getattr(self, "_wake_armed", False) and name != "done"):
+                                    and (not getattr(self, "_wake_armed", False)
+                                         or time.monotonic() > getattr(self, "_wake_expires_at", 0.0))
+                                    and name != "done"):
+                                self._wake_armed = False
                                 await self._respond(call, {
                                     "ok": False, "status": "wake_word_required",
                                     "message": "Wake-name mode is enabled. Do not execute or inspect tools yet. "
