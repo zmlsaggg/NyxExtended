@@ -40,13 +40,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: android-v0.1.0-preview
           APK_PATH: android/app/build/outputs/apk/debug/app-debug.apk
+          APK_ASSET: Nyx-Android-v0.1.0-preview.apk
         run: |
           set -euo pipefail
 
+          cp "$APK_PATH" "$APK_ASSET"
+
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            stale_asset_ids=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.name == "app-debug.apk") | .id')
+            for asset_id in $stale_asset_ids; do
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+            done
+
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
               -f sha="$GITHUB_SHA" -F force=true
-            gh release upload "$RELEASE_TAG" "$APK_PATH" --clobber
+            gh release upload "$RELEASE_TAG" "$APK_ASSET" --clobber
             gh release edit "$RELEASE_TAG" --title "Nyx Android v0.1.0 Preview" --prerelease --latest=false
           else
             cat > release-notes.md <<'EOF'
@@ -64,8 +72,7 @@ jobs:
 
           The Android build is not yet feature-identical to the Windows desktop version. Live speech-to-speech and live screen capture are not included in this preview.
           EOF
-            cp "$APK_PATH" Nyx-Android-v0.1.0-preview.apk
-            gh release create "$RELEASE_TAG" Nyx-Android-v0.1.0-preview.apk \
+            gh release create "$RELEASE_TAG" "$APK_ASSET" \
               --title "Nyx Android v0.1.0 Preview" \
               --notes-file release-notes.md \
               --prerelease \
