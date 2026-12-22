@@ -959,7 +959,9 @@ impl App {
                 true
             } else { false }
         };
-        self.input.clear();
+        if live_text || !self.repeat_enabled {
+            self.input.clear();
+        }
         self.editing = false;
         self.give_back_focus();
         if live_text { return; }
