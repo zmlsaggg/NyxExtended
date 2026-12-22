@@ -268,7 +268,7 @@ class NyxOverlayService : Service() {
             setTextColor(Color.rgb(238, 239, 246))
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             setLineSpacing(dp(4).toFloat(), 1f)
-            textIsSelectable = true
+            setTextIsSelectable(true)
         }
         replyCard.addView(replyText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(5) })
