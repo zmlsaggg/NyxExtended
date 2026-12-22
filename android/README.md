@@ -1,6 +1,6 @@
 # Nyx for Android
 
-Nyx Android is a **native Android companion** to the Windows client. Its floating HUD now follows the PC layout: the animated Nyx orb sits above a single matte prompt pill, with the reply card expanding underneath only when Nyx has something to say. It is not a full-screen menu and does not replace the current app.
+Nyx Android is a **native Android companion** to the Windows client. Its floating HUD follows the PC layout: the animated Nyx orb sits above a single matte prompt pill, with the reply card expanding underneath only when Nyx has something to say. It is not a full-screen menu and does not replace the current app.
 
 ## HUD
 
@@ -25,7 +25,7 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 
 ## Install / setup
 
-1. Download the `Nyx-Android-preview-debug` artifact from the latest successful [Android APK workflow](https://github.com/zmlsaggg/NyxExtended/actions/workflows/android-debug.yml). The APK is debug-signed for preview/sideloading.
+1. Open the [Nyx Android v0.1.0 Preview release](https://github.com/zmlsaggg/NyxExtended/releases/tag/android-v0.1.0-preview) and download `Nyx-Android-v0.1.0-preview.apk` from its Assets section.
 2. Install the APK. Android may ask you to allow installation from the browser or file manager that opened it.
 3. Open Nyx and choose a provider. Enter the provider's API key, then save. The key is encrypted with Android Keystore; it is not included in the APK or normal preferences. The floating HUD can also be started before an API key is configured.
 4. Tap **Enable screen control** and enable **Nyx — управление Android** in Android Accessibility settings.
@@ -37,6 +37,8 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
    - `Найди кнопку Поиск и введи коты`
    - `Прокрути вниз`
    - `Нажми Bluetooth`
+
+The APK is a debug-signed preview. When installing over an earlier APK signed with a different temporary key, uninstall the old build first. Uninstalling erases the app's locally stored provider key and settings.
 
 The AI provider is called directly from the phone over HTTPS. The visible accessibility text tree is included with the request so the model can identify controls on the active screen.
 
@@ -59,4 +61,4 @@ APK output:
 
 `android/app/build/outputs/apk/debug/app-debug.apk`
 
-The GitHub Actions workflow builds this APK on Android-module changes and uploads it as an artifact.
+The Android workflow builds the APK on Android-module changes. Pushes to `main` publish or refresh the Android preview asset in GitHub Releases.
