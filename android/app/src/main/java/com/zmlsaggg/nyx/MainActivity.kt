@@ -257,7 +257,7 @@ class MainActivity : Activity() {
         setPadding(dp(12), dp(10), dp(12), dp(10))
         background = rounded(Color.rgb(30, 36, 48), 10)
         if (password) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-        singleLine = true
+        setSingleLine(true)
     }
 
     private fun actionButton(title: String, secondary: Boolean = false, onClick: () -> Unit) =
