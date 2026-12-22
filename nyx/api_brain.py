@@ -221,7 +221,7 @@ def compact_context(messages: list[dict[str, Any]], *, keep_recent_tools: int = 
         if role == "tool" and i not in keep_tools and isinstance(content, str):
             if len(content) > max_old_tool_chars:
                 message["content"] = (content[:max_old_tool_chars].rstrip()
-                                      + "\\n[older tool output compacted; use the newest frame and recent results]")
+                                      + "\n[older tool output compacted; use the newest frame and recent results]")
         elif role == "assistant" and i < len(messages) - 12 and isinstance(content, str):
             if len(content) > max_old_assistant_chars:
                 message["content"] = content[:max_old_assistant_chars].rstrip() + " [older narration compacted]"
