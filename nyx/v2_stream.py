@@ -49,7 +49,7 @@ SETTLE_BETWEEN_VIEW_MS = 900     # after Enter / opening something: a menu or di
 SETTLE_CEILING_MS = 350          # Chrome repaints constantly: the wait hit its full limit on every click
 IDLE_NUDGE_S = 6.0
 VOICE_NUDGE_S = 4.0
-MAX_REPEATS = 6                       # identical acts in a row, each with a visible effect
+MAX_REPEATS = 2                       # repeated keyboard/game moves may be intentional; clicks are guarded separately
 
 STREAM_INSTRUCTION = (
     "Games that capture the mouse (first-person view): aim with look at x,y (what you want "
@@ -672,6 +672,91 @@ def _high_frames() -> bool:
     bookmark names and invented the address; HIGH read 6 of 6. 1,092 vs 260 tokens a frame,
     worst case ~55k/min). SLIP_FRAME_RES=medium goes back."""
     return os.environ.get("SLIP_FRAME_RES", "high").strip().lower() != "medium"
+
+
+_WAKE_PREFIX = re.compile(
+    r"^\s*(?:hey\s+)?(nyx|nix|нюкс|никс|cortana|кортана|alice|алиса)\b[\s,!.:;—-]*(.*)$",
+    flags=re.IGNORECASE,
+)
+
+
+def _strip_wake_name(text: str) -> tuple[bool, str]:
+    match = _WAKE_PREFIX.match((text or "").strip())
+    return (True, match.group(2).strip()) if match else (False, text)
+
+
+def _repeat_child_argv(argv: Sequence[str], goal: str) -> list[str]:
+    """Build one non-recursive child invocation for the repeat supervisor."""
+    value_flags = {
+        "--display", "--window", "--hwnd", "--expect-text", "--sandbox", "--max-steps",
+        "--timeout", "--voice-timeout", "--model", "--confirm", "--allow-apps",
+    }
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = str(argv[i])
+        if arg in ("--repeat", "--repeat-child", "--goal-stdin"):
+            i += 1
+            continue
+        if arg in value_flags:
+            out.append(arg)
+            if i + 1 < len(argv):
+                out.append(str(argv[i + 1]))
+                i += 2
+            else:
+                i += 1
+            continue
+        if not arg.startswith("-") and arg == goal:
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    out.extend(["--repeat-child", goal])
+    return out
+
+
+async def _run_repeat_supervisor(args: argparse.Namespace) -> int:
+    """Run one complete Nyx process at a time; only a verified success starts another."""
+    import sys
+    goal = str(args.goal or "").strip()
+    if not goal:
+        return 0
+    child_args = _repeat_child_argv(sys.argv[1:], goal)
+    cycle = 0
+    creationflags = 0x08000000 if os.name == "nt" else 0
+    while True:
+        cycle += 1
+        print("@@status " + json.dumps({"state": "working", "caption": f"Repeat cycle {cycle}"}),
+              flush=True)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, str(Path(__file__).resolve()), *child_args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        final_payload: dict[str, Any] | None = None
+        assert proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace")
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            candidate = line.strip()
+            if candidate.startswith("{"):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict) and "status" in parsed:
+                        final_payload = parsed
+                except (ValueError, TypeError):
+                    pass
+        code = await proc.wait()
+        if code != 0 or (final_payload or {}).get("status") != "done":
+            return int(code or 0)
+        # The previous agent process has exited before the next one is created.
+        await asyncio.sleep(0.45)
 
 
 def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_MEDIUM",
@@ -2557,6 +2642,9 @@ class StreamAgent:
         self.bus = bus
         self.root = root
         self.log = log
+        self._wake_word_enabled = os.environ.get("SLIP_WAKE_WORD", "0") == "1"
+        self._wake_armed = False
+        self._wake_expires_at = 0.0
         # Reused for its step builder, UIA candidates, fences and executor only; its own
         # per-turn transport is never used here.
         self.agent = ClosedLoopAgent(session, desk, bus=bus, root_provider=lambda: self.root)
@@ -3473,6 +3561,22 @@ class StreamAgent:
                     self.log(f"[echo] ignored a transcript while audio was playing, with no mic speech: "
                              f"{heard.strip()!r}")
                     heard = ""
+        if self._wake_word_enabled and heard and heard.strip():
+            now = time.monotonic()
+            if self._wake_armed and now > self._wake_expires_at:
+                self._wake_armed = False
+            if not self._wake_armed:
+                matched, remainder = _strip_wake_name(heard)
+                if not matched:
+                    self.log(f"[wake] ignored without wake name: {heard.strip()[:80]!r}")
+                    heard = ""
+                else:
+                    self._wake_armed = True
+                    self._wake_expires_at = now + 30.0
+                    heard = remainder
+                    self.log("[wake] activated by wake name")
+            else:
+                self._wake_expires_at = now + 30.0
         if heard and heard.strip():
             if self.heard and not self.heard[-1].endswith((".", "?", "!")) and time.perf_counter() - getattr(self, "_heard_at", 0) < 2.0:
                 self.heard[-1] += heard
@@ -4274,6 +4378,9 @@ class StreamAgent:
         open, re-arm on the current intent and keep listening."""
         if status in ("done", "unverified", "halted", "error"):
             self._task_live = False
+        if self._wake_word_enabled and status in ("done", "unverified", "halted", "error"):
+            self._wake_armed = False
+            self._wake_expires_at = 0.0
         self._hold_since = None                      # a hold from the ending task must not linger
         self._focus_refusals = 0
         source = getattr(self.bus, "last_source", "")
@@ -4930,6 +5037,11 @@ class StreamAgent:
 
     async def handle_act(self, call: Any, early: bool = False) -> tuple[dict[str, Any], str]:
         assert self.payload is not None
+        if self._wake_word_enabled and not self._wake_armed:
+            return ({"ok": False, "status": "wake_word_required",
+                     "message": "Wake-name mode is armed only after the user says Nyx, Cortana or Alice. "
+                                "Do not perform any desktop action yet.", **self._anchor()},
+                    "waiting for wake name")
         et = getattr(self, "_early_task", None)
         if not early and et is not None and not et.done():
             # The model's first step waits for the open started while the user talked.
@@ -8170,6 +8282,14 @@ def run_instant(goal: str, desk: Any, root: int, rect: Sequence[int]) -> dict[st
 async def _run_cli(args: argparse.Namespace) -> int:
     import model_policy
 
+    if args.repeat and not args.repeat_child and not (args.voice or args.voice_script):
+        if args.goal_stdin:
+            import sys as _sys
+            print("@@ready", flush=True)
+            args.goal = (await asyncio.to_thread(_sys.stdin.readline)).strip()
+            args.goal_stdin = False
+        return await _run_repeat_supervisor(args)
+
     early_mic = None
     if args.voice and not args.voice_script and os.environ.get("SLIP_EARLY_MIC", "1") != "0":
         # Listen from the first moment, before the window lookup and the Live connection
@@ -8525,7 +8645,8 @@ def main() -> int:
     ap.add_argument("--speak", action="store_true", help="play the model's voice replies")
     ap.add_argument("--no-overlay", action="store_true", help="hide the working card at the top of the screen")
     ap.add_argument("--status-stdout", action="store_true", help="report status to a parent launcher instead")
-    ap.add_argument("--repeat", action="store_true", help="repeat completed typed driver tasks until the parent stops this process")
+    ap.add_argument("--repeat", action="store_true", help="repeat a completed typed task in a fresh sequential run")
+    ap.add_argument("--repeat-child", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     try:
         return asyncio.run(_run_cli(args))
