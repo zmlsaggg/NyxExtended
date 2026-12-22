@@ -8297,18 +8297,28 @@ async def _run_cli(args: argparse.Namespace) -> int:
             prior_mem = load_window_memory(root) if root else None
             if prior_mem and prior_mem.get("other_window") and not is_follow_up(args.goal):
                 prior_mem = None
-            out = await asyncio.to_thread(_brains.run_driver, brain, args.goal, root, confirm=args.confirm, status=say,
-                                          timeout_s=float(args.timeout), sandbox=args.sandbox or "",
-                                          context=memory_line(prior_mem, args.goal) if prior_mem else "")
-            entry = {"goal": args.goal, "status": out.get("status"), "answer": out.get("answer", ""),
-                     "checklist": [], "base_goal": args.goal, "brain": brain}
-            save_window_memory(root, {**entry, "steps": list(out.get("steps") or [])[-12:],
-                                      "thread": (list((prior_mem or {}).get("thread") or []) + [entry])[-4:]})
+            cycle = 0
+            while True:
+                cycle += 1
+                if args.repeat:
+                    say("working", f"Repeat cycle {cycle}")
+                out = await asyncio.to_thread(_brains.run_driver, brain, args.goal, root, confirm=args.confirm, status=say,
+                                              timeout_s=(86400.0 if args.repeat else float(args.timeout)), sandbox=args.sandbox or "",
+                                              context=memory_line(prior_mem, args.goal) if prior_mem else "")
+                entry = {"goal": args.goal, "status": out.get("status"), "answer": out.get("answer", ""),
+                         "checklist": [], "base_goal": args.goal, "brain": brain}
+                prior_mem = {**entry, "steps": list(out.get("steps") or [])[-12:],
+                             "thread": (list((prior_mem or {}).get("thread") or []) + [entry])[-4:]}
+                save_window_memory(root, prior_mem)
+                if not args.repeat or out.get("status") != "done":
+                    break
+                say("working", f"Cycle {cycle} complete · repeating the same task")
+                await asyncio.sleep(0.45)
             say("done" if out.get("status") in ("done", "unverified") else "stopped",
                 out.get("answer") or {"done": "Done"}.get(out.get("status"), f"Stopped: {out.get('status')}"))
             print(json.dumps(out), flush=True)
             if _rl is not None:
-                _rl.close({**out, "path": "driver"})
+                _rl.close({**out, "path": "driver", "repeat_cycles": cycle})
             return 0
         stop = lambda: ev.bus.feed_override("stop")      # noqa: E731
         overlay = (StdoutStatus(stop) if args.status_stdout else
@@ -8495,6 +8505,7 @@ def main() -> int:
     ap.add_argument("--speak", action="store_true", help="play the model's voice replies")
     ap.add_argument("--no-overlay", action="store_true", help="hide the working card at the top of the screen")
     ap.add_argument("--status-stdout", action="store_true", help="report status to a parent launcher instead")
+    ap.add_argument("--repeat", action="store_true", help="repeat completed typed driver tasks until the parent stops this process")
     args = ap.parse_args()
     try:
         return asyncio.run(_run_cli(args))

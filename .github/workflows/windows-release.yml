@@ -69,6 +69,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Voice tests failed" }
           & $python -m unittest discover -s tests -p "test_realtime_provider.py"
           if ($LASTEXITCODE -ne 0) { throw "Realtime provider tests failed" }
+          & $python -m unittest discover -s tests -p "test_api_brain_context.py"
+          if ($LASTEXITCODE -ne 0) { throw "API brain context tests failed" }
 
       - name: Upload installer from this code change
         uses: actions/upload-artifact@v7.0.2

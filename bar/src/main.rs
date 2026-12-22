@@ -117,9 +117,9 @@ fn hotkey_f8() -> bool {
     std::env::var("SLIP_HOTKEY_F8").map(|v| v == "1").unwrap_or(false)
 }
 fn orb_skin_id(name: &str) -> f32 {
-    match name { "Alice" => 1.0, "Cortana" => 2.0, "Siri" => 3.0, "Aurora" => 4.0, _ => 0.0 }
+    match name { "Alice" => 1.0, "Cortana" => 2.0, "Siri" => 3.0, "Alexa" => 4.0, "Google Assistant" => 5.0, "Bixby" => 6.0, _ => 0.0 }
 }
-const ORB_SKINS: [&str; 5] = ["Nyx", "Alice", "Cortana", "Siri", "Aurora"];
+const ORB_SKINS: [&str; 7] = ["Nyx", "Alice", "Cortana", "Siri", "Alexa", "Google Assistant", "Bixby"];
 const VOICES: [&str; 30] = ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
     "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome",
     "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima",
@@ -225,6 +225,17 @@ struct App {
     copy_rect: Rect,                  // answer card: Copy pill
     skin_prev_rect: Rect,
     skin_next_rect: Rect,
+    lock_rect: Rect,
+    resize_rect: Rect,
+    loop_rect: Rect,
+    orb_radius: f32,
+    locked: bool,
+    repeat_enabled: bool,
+    custom_pos: bool,
+    drag_mode: u8, // 0 none, 1 move widget, 2 resize orb
+    drag_start: (i32, i32),
+    drag_origin: (i32, i32),
+    drag_radius: f32,
     copied_at: Option<Instant>,
     root_dir: PathBuf,
     shared: Arc<Mutex<Shared>>,
@@ -497,7 +508,8 @@ impl App {
         // Plain rectangles around the glass (rounded regions are jagged and cut the glass's
         // anti-aliased corners, 12-18); only the orb is round.
         for (r, pad, ellipse) in [(self.orb_rect, 10.0f32, true), (self.pill_rect, 6.0, false),
-                                  (self.cap_rect, 6.0, false), (self.skin_prev_rect, 2.0, true), (self.skin_next_rect, 2.0, true)] {
+                                  (self.cap_rect, 6.0, false), (self.skin_prev_rect, 2.0, true), (self.skin_next_rect, 2.0, true),
+                                  (self.lock_rect, 1.0, true), (self.resize_rect, 1.0, true), (self.loop_rect, 2.0, true)] {
             if r.w > 1.0 && r.h > 1.0 {
                 let rad = ((r.h + pad * 2.0).min(56.0) * s).round() as i32;
                 parts.push([((r.x - pad) * s).floor() as i32, ((r.y - pad) * s).floor() as i32,
@@ -557,8 +569,8 @@ impl App {
             let scale = self.dpi / 96.0;
             let px_w = (WIN_W as f32 * scale).round() as i32;
             let px_h = (WIN_H as f32 * scale).round() as i32;
-            let nx = mr.0 + (mr.2 - mr.0 - px_w) / 2;
-            let ny = mr.1 + 8;
+            let nx = if self.custom_pos { self.pos.0 } else { mr.0 + (mr.2 - mr.0 - px_w) / 2 };
+            let ny = if self.custom_pos { self.pos.1 } else { mr.1 + 8 };
             if (nx, ny) != self.pos {
                 self.pos = (nx, ny);
                 let _ = SetWindowPos(
@@ -632,6 +644,26 @@ impl App {
 
     /// Speaker button: silent mode shows replies as text only. Saved for next time, and a
     /// running voice session is told at once.
+    fn persist_widget_settings(&self) {
+        let path = self.settings_path();
+        let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
+            .and_then(|t| serde_json::from_str(&t).ok()).filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or(serde_json::json!({}));
+        v["widget_locked"] = self.locked.into();
+        v["orb_radius"] = self.orb_radius.into();
+        v["repeat_enabled"] = self.repeat_enabled.into();
+        if self.custom_pos {
+            v["widget_x"] = self.pos.0.into();
+            v["widget_y"] = self.pos.1.into();
+        }
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+
+    fn toggle_repeat(&mut self) {
+        self.repeat_enabled = !self.repeat_enabled;
+        self.persist_widget_settings();
+    }
+
     fn toggle_silent(&mut self) {
         self.silent = !self.silent;
         let path = self.settings_path();
@@ -958,6 +990,7 @@ impl App {
         let tid = target.map(|h| h.0 as isize).unwrap_or(0);
         let mut cmd = self.build_cmd(target, voice);
         if !voice {
+            if self.repeat_enabled { cmd.arg("--repeat"); }
             cmd.arg(&goal);
         } else {
             cmd.arg("");
@@ -1212,7 +1245,7 @@ impl App {
         let w_dip = WIN_W as f32;
         let pill_x = (w_dip - PILL_W) * 0.5;
         let text_left = pill_x + 20.0;
-        let right_reserve = if state == HudState::Working || voice_on { 118.0 } else { 84.0 };
+        let right_reserve = 200.0;
         let input_max_w = PILL_W - 20.0 - right_reserve;
 
         // Measure wrapped input height for downward expansion (masked as dots when entering an API key)
@@ -1232,9 +1265,12 @@ impl App {
             _ => PILL_MIN_H,
         };
         self.pill_rect = Rect::new(pill_x, PILL_Y, PILL_W, pill_h);
-        self.orb_rect = Rect::new(w_dip * 0.5 - ORB_R - 8.0, ORB_CY - ORB_R - 8.0, (ORB_R + 8.0) * 2.0, (ORB_R + 8.0) * 2.0);
-        self.skin_prev_rect = Rect::new(w_dip * 0.5 - 76.0, ORB_CY - 15.0, 30.0, 30.0);
-        self.skin_next_rect = Rect::new(w_dip * 0.5 + 46.0, ORB_CY - 15.0, 30.0, 30.0);
+        self.orb_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 8.0, ORB_CY - self.orb_radius - 8.0, (self.orb_radius + 8.0) * 2.0, (self.orb_radius + 8.0) * 2.0);
+        self.skin_prev_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 42.0, ORB_CY - 15.0, 30.0, 30.0);
+        self.skin_next_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 12.0, ORB_CY - 15.0, 30.0, 30.0);
+        self.lock_rect = Rect::new(w_dip * 0.5 + self.orb_radius * 0.42, ORB_CY + self.orb_radius * 0.42, 16.0, 16.0);
+        self.resize_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 8.0, ORB_CY + self.orb_radius + 1.0, 18.0, 18.0);
+        self.loop_rect = Rect::new(pill_x + PILL_W - 190.0, PILL_Y + 7.0, 30.0, 32.0);
 
         let btn_cy = PILL_Y + PILL_MIN_H * 0.5;
         let mic_cx = pill_x + PILL_W - 24.0;
@@ -1242,13 +1278,13 @@ impl App {
         let spk_cx = mic_cx - 36.0;
         self.spk_rect = Rect::new(spk_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
         if state == HudState::Working || voice_on {
-            let sb_cx = mic_cx - 72.0;
+            let sb_cx = mic_cx - 108.0;
             self.stop_rect = Rect::new(sb_cx - 15.0, btn_cy - 15.0, 30.0, 30.0);
         } else {
             self.stop_rect = Rect::default();
         }
         self.input_rect = if (state == HudState::Idle && !voice_on) || voice_on {
-            Rect::new(pill_x, PILL_Y, PILL_W - 80.0, pill_h)
+            Rect::new(pill_x, PILL_Y, PILL_W - 200.0, pill_h)
         } else { Rect::default() };
 
         // Measure downward-expanding caption box
@@ -1419,7 +1455,7 @@ impl App {
             size: [0.0, 0.0],
             scale,
             time: t,
-            orb: [w_dip * 0.5 * scale, ORB_CY * scale, ORB_R * scale, orb_mode],
+            orb: [w_dip * 0.5 * scale, ORB_CY * scale, self.orb_radius * scale, orb_mode],
             // One glass panel: when there is a reply or settings, the bar grows down to hold it.
             pill: [pill_x * scale, PILL_Y * scale, PILL_W * scale,
                    (pill_h + if self.cap_h > 0.0 { 10.0 * (self.cap_h / 12.0).min(1.0) + self.cap_h } else { 0.0 }) * scale],
@@ -1540,8 +1576,20 @@ impl App {
             }
             // Current skin name makes the carousel discoverable.
             g.draw_text(&self.orb_skin, &g.fonts.small,
-                Rect::new(w_dip * 0.5 - 38.0, ORB_CY + ORB_R + 7.0, 76.0, 16.0),
+                Rect::new(w_dip * 0.5 - 50.0, ORB_CY + self.orb_radius + 7.0, 100.0, 16.0),
                 Color::rgba(0.78, 0.82, 0.92, 0.55));
+
+            // Small, intentionally low-contrast lock control sits on the orb itself.
+            let lock_glyph = if self.locked { "\u{E72E}" } else { "\u{E785}" };
+            g.fill_ellipse(self.lock_rect.x + 8.0, self.lock_rect.y + 8.0, 9.0, 9.0, Color::rgba(0.02, 0.03, 0.06, 0.28));
+            g.draw_text(lock_glyph, &g.fonts.icon, self.lock_rect, Color::rgba(0.90, 0.93, 1.0, 0.38));
+            if !self.locked {
+                g.draw_text("\u{E8A7}", &g.fonts.icon, self.resize_rect, Color::rgba(0.86, 0.90, 1.0, 0.42));
+            }
+            // Repeat toggle for typed driver/API brains; the Stop control remains the hard cancel.
+            let loop_col = if self.repeat_enabled { Color::rgba(0.40, 0.88, 0.72, 0.95) } else { Color::rgba(0.72, 0.76, 0.86, 0.46) };
+            g.fill_ellipse(self.loop_rect.x + 15.0, self.loop_rect.y + 16.0, 12.0, 12.0, Color::rgba(1.0, 1.0, 1.0, if self.repeat_enabled { 0.12 } else { 0.035 }));
+            g.draw_text("\u{21BB}", &g.fonts.status, self.loop_rect, loop_col);
 
             // Mic button
             let mcx = mic_rect.x + mic_rect.w * 0.5;
@@ -1670,7 +1718,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (sx - app.pos.0) as f32 / scale;
             let y = (sy - app.pos.1) as f32 / scale;
-            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) {
+            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y) {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
@@ -1683,7 +1731,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (pt.x - app.pos.0) as f32 / scale;
             let y = (pt.y - app.pos.1) as f32 / scale;
             let id = if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
                 IDC_HAND
             } else if app.input_rect.contains(x, y) {
                 IDC_IBEAM
@@ -1694,6 +1742,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 SetCursor(Some(cur));
             }
             LRESULT(1)
+        }
+        WM_MOUSEMOVE if app.drag_mode != 0 => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            if app.drag_mode == 1 {
+                let nx = app.drag_origin.0 + pt.x - app.drag_start.0;
+                let ny = app.drag_origin.1 + pt.y - app.drag_start.1;
+                app.pos = (nx, ny);
+                app.custom_pos = true;
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            } else if app.drag_mode == 2 {
+                let delta = (pt.x - app.drag_start.0 + pt.y - app.drag_start.1) as f32 * 0.22;
+                app.orb_radius = (app.drag_radius + delta).clamp(22.0, 72.0);
+            }
+            app.render();
+            LRESULT(0)
+        }
+        WM_LBUTTONUP if app.drag_mode != 0 => {
+            app.drag_mode = 0;
+            let _ = ReleaseCapture();
+            app.persist_widget_settings();
+            app.render();
+            LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
@@ -1712,7 +1783,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
             let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
-            if let Some((_, kind, dir)) = app.settings_rows.iter().find(|r| r.0.contains(x, y)).cloned() {
+            if app.lock_rect.contains(x, y) {
+                app.locked = !app.locked;
+                app.persist_widget_settings();
+            } else if app.loop_rect.contains(x, y) {
+                app.toggle_repeat();
+            } else if app.resize_rect.contains(x, y) && !app.locked {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                app.drag_mode = 2;
+                app.drag_start = (pt.x, pt.y);
+                app.drag_radius = app.orb_radius;
+                let _ = SetCapture(hwnd);
+            } else if app.orb_rect.contains(x, y) && !app.locked {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                app.drag_mode = 1;
+                app.drag_start = (pt.x, pt.y);
+                app.drag_origin = app.pos;
+                let _ = SetCapture(hwnd);
+            } else if let Some((_, kind, dir)) = app.settings_rows.iter().find(|r| r.0.contains(x, y)).cloned() {
                 app.cycle_setting(kind, dir == "<");
             } else if app.skin_prev_rect.contains(x, y) {
                 app.cycle_skin(true);
@@ -1869,7 +1959,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let x = (pt.x - app.pos.0) as f32 / scale;
                 let y = (pt.y - app.pos.1) as f32 / scale;
                 let over = app.visible && (app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y)
-                    || app.orb_rect.contains(x, y));
+                    || app.orb_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y));
                 let want_through = !over;
                 if want_through != app.click_through {
                     app.click_through = want_through;
@@ -1913,6 +2003,14 @@ fn main() -> windows::core::Result<()> {
         RegisterClassW(&wc);
 
         let mr = monitor_rect_of(None);
+        let ui_prefs: serde_json::Value = std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+            .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::json!({}));
+        let saved_widget_pos = ui_prefs.get("widget_x").and_then(|v| v.as_i64())
+            .zip(ui_prefs.get("widget_y").and_then(|v| v.as_i64()));
+        let custom_pos = saved_widget_pos.is_some();
+        let locked = ui_prefs.get("widget_locked").and_then(|v| v.as_bool()).unwrap_or(true);
+        let orb_radius = ui_prefs.get("orb_radius").and_then(|v| v.as_f64()).unwrap_or(34.0).clamp(22.0, 72.0) as f32;
+        let repeat_enabled = ui_prefs.get("repeat_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = CreateWindowExW(
             ex,
@@ -1935,8 +2033,8 @@ fn main() -> windows::core::Result<()> {
         let scale = dpi / 96.0;
         let px_w = (WIN_W as f32 * scale).round() as i32;
         let px_h = (WIN_H as f32 * scale).round() as i32;
-        let pos_x = mr.0 + (mr.2 - mr.0 - px_w) / 2;
-        let pos_y = mr.1 + 8;
+        let pos_x = saved_widget_pos.map(|p| p.0 as i32).unwrap_or(mr.0 + (mr.2 - mr.0 - px_w) / 2);
+        let pos_y = saved_widget_pos.map(|p| p.1 as i32).unwrap_or(mr.1 + 8);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), pos_x, pos_y, px_w, px_h, SWP_NOACTIVATE);
         // Hidden from capture only while the agent runs (so it never sees itself);
         // otherwise Win+Shift+S and screen recorders can capture the bar.
@@ -1994,6 +2092,17 @@ fn main() -> windows::core::Result<()> {
             copy_rect: Rect::default(),
             skin_prev_rect: Rect::default(),
             skin_next_rect: Rect::default(),
+            lock_rect: Rect::default(),
+            resize_rect: Rect::default(),
+            loop_rect: Rect::default(),
+            orb_radius,
+            locked,
+            repeat_enabled,
+            custom_pos,
+            drag_mode: 0,
+            drag_start: (0, 0),
+            drag_origin: (pos_x, pos_y),
+            drag_radius: orb_radius,
             copied_at: None,
             root_dir: nyx_root(),
             shared: Arc::new(Mutex::new(Shared {

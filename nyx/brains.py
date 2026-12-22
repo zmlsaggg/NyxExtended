@@ -108,7 +108,9 @@ def _driver_available(spec: dict[str, Any]) -> bool:
             if a == "--key-env" and i + 1 < len(cmd):
                 key_env = cmd[i + 1]
                 break
-        return _has_api_key(key_env)
+        # API-backed brains remain selectable before a key is entered; the run itself
+        # reports a clear missing-key error if the user starts one without credentials.
+        return True
     exe = cmd[0]
     if exe.startswith("{"):
         return True
