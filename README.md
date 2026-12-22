@@ -50,7 +50,7 @@ Nyx streams your screen and voice to the selected realtime provider — Gemini L
 
 ## Fork additions
 
-This fork is maintained by [@zmlsaggg](https://github.com/zmlsaggg). It keeps the upstream project's original authorship, attribution and license intact while extending the Windows client with additional realtime/API providers, animated assistant identities, a configurable desktop widget, repeatable task runs, context optimizations and an Android client scaffold.
+This fork is maintained by [@zmlsaggg](https://github.com/zmlsaggg). It keeps the upstream project's original authorship, attribution and license intact while extending the Windows client with additional realtime/API providers, animated assistant identities, a configurable desktop widget, repeatable task runs, context optimizations and a native Android overlay assistant.
 
 ## What it does
 
@@ -78,7 +78,7 @@ git push origin v0.2.0
 
 The tag workflow builds the installer, embeds the same version in `nyx.exe`, and creates a GitHub Release with the installer attached. Release tags must use `vMAJOR.MINOR.PATCH`, for example `v0.2.0`.
 
-The native desktop app currently targets Windows 10/11 x64. Android packaging needs a separate Android app/client; the Win32/Direct3D desktop executable is not an Android-compatible target.
+The native desktop app targets Windows 10/11 x64. A separate experimental Android client is available from the Android Actions artifact; it uses Android Accessibility APIs and does not bundle the Win32/Direct3D executable.
 
 ## Install
 
@@ -108,6 +108,10 @@ scripts\Nyx.cmd
 </details>
 
 **Your first result:** open Calculator, press <kbd>Ctrl</kbd> + <kbd>Space</kbd> and type *work out 15% of 80*. Calculator should show **12** a few seconds later, and the bar says what it did.
+
+## Android APK preview
+
+The native Android client runs as a movable floating Nyx widget and can operate accessible Android controls, launch apps, type into focused fields and use system navigation. Download the latest successful [Android preview APK workflow artifact](https://github.com/zmlsaggg/NyxExtended/actions/workflows/android-debug.yml). Setup, provider configuration and permission details are in [ANDROID.md](ANDROID.md).
 
 ## Voice providers
 
@@ -265,7 +269,8 @@ cd tests; ..\.venv\Scripts\python -m unittest test_voice test_v2_live_adapter te
 | `bar/` | The bar (Rust, Direct3D) |
 | `bench/` | The task suite and benchmarks |
 | `tests/` | Unit tests, and MCP client tests in `tests/mcp` |
-| `installer/` | Builds the installer: its own Python, the bar and the agent in one setup |
+| `installer/` | Builds the Windows installer: its own Python, the bar and the agent in one setup |
+| `android/` | Native Android APK, floating overlay, provider client and Accessibility bridge |
 | `scripts/` | Launchers, Windows Sandbox test runs, a virtual monitor for tests, the logo renderer |
 | `docs/` | MCP, evaluation history, development notes |
 
