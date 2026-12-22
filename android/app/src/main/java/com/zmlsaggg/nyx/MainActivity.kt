@@ -36,6 +36,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildScreen()
         loadSettings()
+        focusApiKeyIfRequested()
         refreshPermissions()
         val permissionsToRequest = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -83,11 +84,11 @@ class MainActivity : Activity() {
         }, margin(bottom = 14))
 
         page.addView(card().apply {
-            addView(label("1. ДОСТУП К ANDROID", 12f, Color.rgb(115, 224, 188), true))
+            addView(label("1. РАЗРЕШЕНИЯ ANDROID", 12f, Color.rgb(115, 224, 188), true))
             permissionsStatus = label("Проверяем разрешения…", 14f, Color.WHITE).also {
                 addView(it, margin(top = 10, bottom = 12))
             }
-            addView(actionButton("Включить управление экраном") {
+            addView(actionButton("Включить управление экраном (необязательно)") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }, margin(bottom = 9))
             addView(actionButton("Разрешить отображение поверх окон") {
@@ -99,7 +100,7 @@ class MainActivity : Activity() {
                 }
             })
             addView(label(
-                "Android сам показывает системный экран подтверждения. Nyx не может включить эти разрешения скрытно.",
+                "Управление экраном нужно только для чтения интерфейса и нажатий внутри приложений. Его можно не включать при первом запуске: без него Nyx всё равно работает как AI-чат. Android сам показывает экран подтверждения.",
                 12f, Color.rgb(140, 150, 166)
             ), margin(top = 10))
         }, margin(bottom = 14))
@@ -119,12 +120,12 @@ class MainActivity : Activity() {
             addView(label("Модель", 13f, Color.rgb(183, 191, 205)), margin(top = 12, bottom = 5))
             model = input("gemini-2.5-flash")
             addView(model, matchWrap())
-            addView(label("API key", 13f, Color.rgb(183, 191, 205)), margin(top = 12, bottom = 5))
+            addView(label("API key (можно добавить позже)", 13f, Color.rgb(183, 191, 205)), margin(top = 12, bottom = 5))
             apiKey = input("Ключ хранится в Android Keystore", password = true)
             addView(apiKey, matchWrap())
             addView(actionButton("Сохранить настройки провайдера") { saveSettings() }, margin(top = 12))
             addView(label(
-                "Ключ шифруется Android Keystore и не попадает в обычный файл настроек. Запросы отправляются напрямую выбранному API-провайдеру.",
+                "API-ключ необязательно вводить при установке. При первом AI-запросе без ключа Nyx объяснит, что именно нужно добавить. Ключ шифруется Android Keystore и не попадает в обычный файл настроек.",
                 12f, Color.rgb(140, 150, 166)
             ), margin(top = 10))
         }, margin(bottom = 14))
@@ -132,7 +133,7 @@ class MainActivity : Activity() {
         page.addView(card().apply {
             addView(label("3. ЗАПУСК NYX", 12f, Color.rgb(115, 224, 188), true))
             addView(label(
-                "После выдачи разрешения на оверлей запусти виджет. Его можно перетаскивать; нажми на сферу, чтобы открыть панель команд.",
+                "Для плавающего виджета требуется разрешение на отображение поверх окон. Управление экраном через Accessibility необязательно и запрашивается только для действий внутри телефона.",
                 14f, Color.rgb(183, 191, 205)
             ), margin(top = 10, bottom = 14))
             addView(actionButton("ЗАПУСТИТЬ ПЛАВАЮЩУЮ NYX") { startOverlay() })
@@ -205,7 +206,11 @@ class MainActivity : Activity() {
                 .putString("model", modelName)
                 .apply()
             apiKey.setText("")
-            toast(if (key.isEmpty()) "Настройки сохранены. Старый ключ оставлен." else "Настройки и ключ сохранены")
+            val existingKey = NyxSecretStore.load(this)
+            toast(if (key.isEmpty()) {
+                if (existingKey.isNullOrBlank()) "Настройки сохранены. API-ключ можно добавить позже."
+                else "Настройки сохранены. Существующий ключ не изменён."
+            } else "Настройки и ключ сохранены")
         } catch (error: Exception) {
             toast("Не удалось сохранить ключ: ${error.message ?: "ошибка Keystore"}")
         }
@@ -233,6 +238,21 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::permissionsStatus.isInitialized) refreshPermissions()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        focusApiKeyIfRequested()
+    }
+
+    private fun focusApiKeyIfRequested() {
+        if (intent?.getBooleanExtra("focus_api_key", false) != true || !::apiKey.isInitialized) return
+        apiKey.post {
+            apiKey.requestFocus()
+            val keyboard = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            keyboard.showSoftInput(apiKey, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     private fun prefs() = getSharedPreferences("nyx_android_settings", MODE_PRIVATE)

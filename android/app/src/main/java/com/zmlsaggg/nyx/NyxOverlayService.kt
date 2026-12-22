@@ -61,6 +61,8 @@ class NyxOverlayService : Service() {
     private lateinit var statusText: TextView
     private lateinit var replyCard: LinearLayout
     private lateinit var replyText: TextView
+    private lateinit var replyActionButton: TextView
+    private var replyAction: (() -> Unit)? = null
 
     private val ui = Handler(Looper.getMainLooper())
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
@@ -272,6 +274,24 @@ class NyxOverlayService : Service() {
         }
         replyCard.addView(replyText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(5) })
+
+        replyActionButton = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            setTextColor(Color.rgb(205, 241, 231))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(31, 48, 53))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.rgb(80, 130, 124))
+            }
+            visibility = View.GONE
+            setOnClickListener { replyAction?.invoke() }
+        }
+        replyCard.addView(replyActionButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(11) })
         root.addView(replyCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(9) })
 
@@ -368,43 +388,113 @@ class NyxOverlayService : Service() {
         if (command.isEmpty() || active) return
         promptInput.setText("")
         releaseKeyboardFocus()
-        val bridge = NyxAccessibilityService.instance
-        if (bridge == null) {
+        hideReplyAction()
+
+        if (NyxSecretStore.load(this).isNullOrBlank()) {
             orb.setMode(NyxOrbView.Mode.STOPPED)
-            setStatus("Accessibility service is off")
-            appendReply("Включи «Nyx — управление Android» в настройках специальных возможностей.")
+            setStatus("Нужен API-ключ")
+            appendReply("\n\nНе получилось отправить запрос: для обращения к AI нужен API-ключ выбранного провайдера.")
+            showReplyAction("Добавить API-ключ") { openApiSettings() }
             return
         }
 
+        // Accessibility is optional. Nyx can still chat without it; device actions are
+        // offered only after the user enables the Android accessibility bridge.
+        val bridgeAtStart = NyxAccessibilityService.instance
         cancelled.set(false)
         active = true
         updateControls()
         orb.setMode(NyxOrbView.Mode.WORKING)
         setStatus("Working…")
-        appendReply("Ты · $command\nNyx · анализирует экран…")
+        appendReply("Ты · " + command + "\nNyx · анализирует запрос…")
 
         worker.submit {
             try {
-                val screen = bridge.readVisibleScreen()
-                if (cancelled.get()) return@submit
-                val answer = AndroidAgentClient.ask(this, command, screen)
+                val accessibilityAvailable = bridgeAtStart != null
+                val screen = bridgeAtStart?.readVisibleScreen()
+                    ?: "Android Accessibility service is not enabled. The assistant can chat, but cannot inspect or operate the phone yet."
+                val answer = AndroidAgentClient.ask(this, command, screen, accessibilityAvailable)
                 ui.post {
                     if (cancelled.get()) return@post
-                    appendReply("\n\n${answer.reply}")
-                    if (answer.actions.isEmpty()) {
-                        finishRun()
-                    } else {
-                        runActionSequence(bridge, answer.actions, 0)
+                    appendReply("\n\n" + answer.reply)
+
+                    val activeBridge = NyxAccessibilityService.instance
+                    if (activeBridge == null) {
+                        if (answer.actions.isNotEmpty() || needsAccessibility(answer.reply, command)) {
+                            appendReply("\n\nЧтобы Nyx могла читать экран и нажимать элементы, включи для неё управление Android в настройках специальных возможностей. Разрешение необязательно для обычного диалога.")
+                            showReplyAction("Настроить управление Android") { openAccessibilitySettings() }
+                        }
+                        finishRun(error = answer.actions.isNotEmpty())
+                        return@post
                     }
+
+                    if (answer.actions.isEmpty()) finishRun()
+                    else runActionSequence(activeBridge, answer.actions, 0)
                 }
             } catch (error: Exception) {
                 ui.post {
                     if (!cancelled.get()) {
-                        appendReply("\n\nОшибка · ${error.message ?: error.javaClass.simpleName}")
+                        val message = error.message ?: error.javaClass.simpleName
+                        if (message.contains("API key", ignoreCase = true) ||
+                            message.contains("api-ключ", ignoreCase = true) ||
+                            message.contains("API-ключ", ignoreCase = true)
+                        ) {
+                            appendReply("\n\nДля этого запроса нужен API-ключ. Его можно добавить в настройках выбранного провайдера.")
+                            showReplyAction("Добавить API-ключ") { openApiSettings() }
+                        } else {
+                            appendReply("\n\nОшибка · " + message)
+                        }
                         finishRun(error = true)
                     }
                 }
             }
+        }
+    }
+
+    private fun needsAccessibility(reply: String, request: String): Boolean {
+        val requestText = request.lowercase()
+        val replyText = reply.lowercase()
+        val actionHints = listOf(
+            "открой", "запусти", "нажми", "кликни", "включи", "выключи", "перейди",
+            "переключи", "прокрути", "пролистай", "свайп", "введи", "закрой",
+            "open ", "launch ", "tap ", "click ", "turn on", "turn off", "go to",
+            "scroll", "swipe", "type "
+        )
+        val refusalHints = listOf(
+            "нет доступа", "не могу управлять", "не могу получить доступ", "не вижу экран",
+            "не удалось получить доступ", "нужно разрешение", "специальных возможностей",
+            "accessibility", "can't access", "cannot access", "can't control", "cannot control",
+            "permission"
+        )
+        return actionHints.any { requestText.contains(it) } || refusalHints.any { replyText.contains(it) }
+    }
+
+    private fun openApiSettings() {
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("focus_api_key", true)
+        )
+    }
+
+    private fun openAccessibilitySettings() {
+        appendReply("\nОткрою системную страницу специальных возможностей. Найди Nyx и включи службу; Android покажет собственное предупреждение для подтверждения.")
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun showReplyAction(title: String, action: () -> Unit) {
+        replyActionButton.text = title
+        replyAction = action
+        replyActionButton.visibility = View.VISIBLE
+        root.post {
+            try { windowManager.updateViewLayout(root, windowParams) } catch (_: Exception) { }
+        }
+    }
+
+    private fun hideReplyAction() {
+        if (::replyActionButton.isInitialized) {
+            replyActionButton.visibility = View.GONE
+            replyAction = null
         }
     }
 
@@ -591,9 +681,10 @@ class NyxOverlayService : Service() {
     }
 
     private fun cycleSkin(delta: Int) {
-        skinIndex = (skinIndex + delta + 7) % 7
+        skinIndex = (skinIndex + delta + NyxOrbView.SKIN_NAMES.size) % NyxOrbView.SKIN_NAMES.size
         orb.setSkin(skinIndex)
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("orb_skin", skinIndex).apply()
+        Toast.makeText(this, "Облик: " + orb.getSkinName(), Toast.LENGTH_SHORT).show()
     }
 
     private fun handleUnusedTap() = Unit
