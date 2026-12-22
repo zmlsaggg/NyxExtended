@@ -2003,6 +2003,14 @@ fn main() -> windows::core::Result<()> {
         RegisterClassW(&wc);
 
         let mr = monitor_rect_of(None);
+        let ui_prefs: serde_json::Value = std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+            .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::json!({}));
+        let saved_widget_pos = ui_prefs.get("widget_x").and_then(|v| v.as_i64())
+            .zip(ui_prefs.get("widget_y").and_then(|v| v.as_i64()));
+        let custom_pos = saved_widget_pos.is_some();
+        let locked = ui_prefs.get("widget_locked").and_then(|v| v.as_bool()).unwrap_or(true);
+        let orb_radius = ui_prefs.get("orb_radius").and_then(|v| v.as_f64()).unwrap_or(34.0).clamp(22.0, 72.0) as f32;
+        let repeat_enabled = ui_prefs.get("repeat_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = CreateWindowExW(
             ex,
@@ -2025,8 +2033,8 @@ fn main() -> windows::core::Result<()> {
         let scale = dpi / 96.0;
         let px_w = (WIN_W as f32 * scale).round() as i32;
         let px_h = (WIN_H as f32 * scale).round() as i32;
-        let pos_x = mr.0 + (mr.2 - mr.0 - px_w) / 2;
-        let pos_y = mr.1 + 8;
+        let pos_x = saved_widget_pos.map(|p| p.0 as i32).unwrap_or(mr.0 + (mr.2 - mr.0 - px_w) / 2);
+        let pos_y = saved_widget_pos.map(|p| p.1 as i32).unwrap_or(mr.1 + 8);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), pos_x, pos_y, px_w, px_h, SWP_NOACTIVATE);
         // Hidden from capture only while the agent runs (so it never sees itself);
         // otherwise Win+Shift+S and screen recorders can capture the bar.
@@ -2084,6 +2092,17 @@ fn main() -> windows::core::Result<()> {
             copy_rect: Rect::default(),
             skin_prev_rect: Rect::default(),
             skin_next_rect: Rect::default(),
+            lock_rect: Rect::default(),
+            resize_rect: Rect::default(),
+            loop_rect: Rect::default(),
+            orb_radius,
+            locked,
+            repeat_enabled,
+            custom_pos,
+            drag_mode: 0,
+            drag_start: (0, 0),
+            drag_origin: (pos_x, pos_y),
+            drag_radius: orb_radius,
             copied_at: None,
             root_dir: nyx_root(),
             shared: Arc::new(Mutex::new(Shared {
