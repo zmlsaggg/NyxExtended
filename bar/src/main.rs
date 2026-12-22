@@ -117,9 +117,9 @@ fn hotkey_f8() -> bool {
     std::env::var("SLIP_HOTKEY_F8").map(|v| v == "1").unwrap_or(false)
 }
 fn orb_skin_id(name: &str) -> f32 {
-    match name { "Alice" => 1.0, "Cortana" => 2.0, "Siri" => 3.0, "Aurora" => 4.0, _ => 0.0 }
+    match name { "Alice" => 1.0, "Cortana" => 2.0, "Siri" => 3.0, "Alexa" => 4.0, "Google Assistant" => 5.0, "Bixby" => 6.0, _ => 0.0 }
 }
-const ORB_SKINS: [&str; 5] = ["Nyx", "Alice", "Cortana", "Siri", "Aurora"];
+const ORB_SKINS: [&str; 7] = ["Nyx", "Alice", "Cortana", "Siri", "Alexa", "Google Assistant", "Bixby"];
 const VOICES: [&str; 30] = ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
     "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome",
     "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima",
