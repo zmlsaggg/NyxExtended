@@ -49,7 +49,14 @@ SETTLE_BETWEEN_VIEW_MS = 900     # after Enter / opening something: a menu or di
 SETTLE_CEILING_MS = 350          # Chrome repaints constantly: the wait hit its full limit on every click
 IDLE_NUDGE_S = 6.0
 VOICE_NUDGE_S = 4.0
-MAX_REPEATS = 2                       # repeated keyboard/game moves may be intentional; clicks are guarded separately
+MAX_REPEATS = 2                       # repeated keyboard/game moves may be intentional; click-only replays are blocked separately
+
+
+def _is_replayed_click_batch(actions: Sequence[Any], signature: Any, previous_signature: Any,
+                            previous_changed: bool) -> bool:
+    """A successful click batch must be re-planned against the new screen, never blindly replayed."""
+    return bool(actions and signature == previous_signature and previous_changed
+                and all(getattr(action, "op", "") in ("click", "double", "right") for action in actions))
 
 STREAM_INSTRUCTION = (
     "Games that capture the mouse (first-person view): aim with look at x,y (what you want "
@@ -5744,9 +5751,15 @@ class StreamAgent:
                 and (actions[0].keys or "").strip().casefold() == done[0]):
             return {"ok": True, "status": "already_done", "message": "That key was already pressed locally."}, desc
         sig = action_signature(actions)
-        # A repeat is refused only when the identical act last time changed nothing on screen
-        # (a stale-screen replay or a dead control). Live 2048: repeating a key pattern after
-        # seeing its effect is legitimate, and refusing it stalled the game at 28 moves.
+        # Once a click batch has visibly changed the screen, replaying it blindly is not progress:
+        # take the new frame and plan the next target. Intentional repeated clicks belong in one batch.
+        if _is_replayed_click_batch(actions, sig, self._last_sig, self._last_changed):
+            return {"ok": False, "status": "repeat_refused",
+                    "message": ("That exact click batch already changed the screen. Do not click it again. "
+                                "Inspect the latest frame and adapt the next action to the new state."),
+                    **self._anchor()}, desc
+        # Keyboard/game patterns may legitimately repeat when they have an effect; no-change loops
+        # and excessive repetitions still stop here.
         if sig == self._last_sig and (not self._last_changed or self._repeats >= MAX_REPEATS):
             return {"ok": False, "status": "repeat_refused",
                     "message": (("Those directions cannot move anything right now: the board is not over, "
