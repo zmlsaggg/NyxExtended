@@ -10,7 +10,7 @@ Nyx Android is a **native Android assistant client**, not an APK wrapper around 
 - API key encryption at rest using an AES key held by Android Keystore.
 - Accessibility screen text inspection on request, not continuous screen recording.
 - System navigation actions: Back, Home, Recents, Notifications and Quick Settings.
-- Opening installed apps by their launcher label.
+- Opening installed apps by their launcher label and jumping directly to common Android settings (Wi-Fi, Bluetooth, display, sound, battery, apps, notifications, location and Accessibility).
 - Clicking accessible controls by visible label, entering text into the currently focused editable field, scrolling and swiping.
 - Persistent foreground notification with an obvious stop/close control.
 
