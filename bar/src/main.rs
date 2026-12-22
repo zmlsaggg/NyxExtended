@@ -990,6 +990,7 @@ impl App {
         let tid = target.map(|h| h.0 as isize).unwrap_or(0);
         let mut cmd = self.build_cmd(target, voice);
         if !voice {
+            if self.repeat_enabled { cmd.arg("--repeat"); }
             cmd.arg(&goal);
         } else {
             cmd.arg("");
@@ -1717,7 +1718,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (sx - app.pos.0) as f32 / scale;
             let y = (sy - app.pos.1) as f32 / scale;
-            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) {
+            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y) {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
@@ -1730,7 +1731,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (pt.x - app.pos.0) as f32 / scale;
             let y = (pt.y - app.pos.1) as f32 / scale;
             let id = if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
                 IDC_HAND
             } else if app.input_rect.contains(x, y) {
                 IDC_IBEAM
@@ -1741,6 +1742,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 SetCursor(Some(cur));
             }
             LRESULT(1)
+        }
+        WM_MOUSEMOVE if app.drag_mode != 0 => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            if app.drag_mode == 1 {
+                let nx = app.drag_origin.0 + pt.x - app.drag_start.0;
+                let ny = app.drag_origin.1 + pt.y - app.drag_start.1;
+                app.pos = (nx, ny);
+                app.custom_pos = true;
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            } else if app.drag_mode == 2 {
+                let delta = (pt.x - app.drag_start.0 + pt.y - app.drag_start.1) as f32 * 0.22;
+                app.orb_radius = (app.drag_radius + delta).clamp(22.0, 72.0);
+            }
+            app.render();
+            LRESULT(0)
+        }
+        WM_LBUTTONUP if app.drag_mode != 0 => {
+            app.drag_mode = 0;
+            let _ = ReleaseCapture();
+            app.persist_widget_settings();
+            app.render();
+            LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
@@ -1759,7 +1783,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
             let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
-            if let Some((_, kind, dir)) = app.settings_rows.iter().find(|r| r.0.contains(x, y)).cloned() {
+            if app.lock_rect.contains(x, y) {
+                app.locked = !app.locked;
+                app.persist_widget_settings();
+            } else if app.loop_rect.contains(x, y) {
+                app.toggle_repeat();
+            } else if app.resize_rect.contains(x, y) && !app.locked {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                app.drag_mode = 2;
+                app.drag_start = (pt.x, pt.y);
+                app.drag_radius = app.orb_radius;
+                let _ = SetCapture(hwnd);
+            } else if app.orb_rect.contains(x, y) && !app.locked {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                app.drag_mode = 1;
+                app.drag_start = (pt.x, pt.y);
+                app.drag_origin = app.pos;
+                let _ = SetCapture(hwnd);
+            } else if let Some((_, kind, dir)) = app.settings_rows.iter().find(|r| r.0.contains(x, y)).cloned() {
                 app.cycle_setting(kind, dir == "<");
             } else if app.skin_prev_rect.contains(x, y) {
                 app.cycle_skin(true);
@@ -1916,7 +1959,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let x = (pt.x - app.pos.0) as f32 / scale;
                 let y = (pt.y - app.pos.1) as f32 / scale;
                 let over = app.visible && (app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y)
-                    || app.orb_rect.contains(x, y));
+                    || app.orb_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.loop_rect.contains(x, y));
                 let want_through = !over;
                 if want_through != app.click_through {
                     app.click_through = want_through;
