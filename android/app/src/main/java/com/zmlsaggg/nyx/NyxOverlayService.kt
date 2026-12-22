@@ -304,17 +304,33 @@ class NyxOverlayService : Service() {
                     if (answer.actions.isEmpty()) {
                         append("Действий не требуется.")
                     } else {
-                        for ((index, action) in answer.actions.withIndex()) {
-                            val outcome = executeAction(bridge, action)
-                            append("${index + 1}. ${action.type}: ${if (outcome.first) "выполнено" else "не выполнено"} — ${outcome.second}")
-                            if (!outcome.first) break
-                        }
+                        runActionSequence(bridge, answer.actions, 0)
                     }
                 }
             } catch (error: Exception) {
                 ui.post { append("Ошибка: ${error.message ?: error.javaClass.simpleName}") }
             }
         }
+    }
+
+    private fun runActionSequence(
+        bridge: NyxAccessibilityService,
+        actions: List<NyxAction>,
+        index: Int
+    ) {
+        if (index >= actions.size) return
+        val action = actions[index]
+        val outcome = executeAction(bridge, action)
+        append("${index + 1}. ${action.type}: ${if (outcome.first) "выполнено" else "не выполнено"} — ${outcome.second}")
+        if (!outcome.first || index + 1 >= actions.size) return
+        val delay = if (action.type == "open_app" || action.type == "open_setting") 1200L else 500L
+        ui.postDelayed({
+            if (NyxAccessibilityService.instance === bridge) {
+                runActionSequence(bridge, actions, index + 1)
+            } else {
+                append("Действия остановлены: служба доступности отключилась.")
+            }
+        }, delay)
     }
 
     private fun executeAction(
@@ -327,6 +343,8 @@ class NyxOverlayService : Service() {
                 bridge.global(action.type) to "системное действие ${action.type}"
             "open_app" ->
                 bridge.launchApp(value) to if (value.isBlank()) "не указано приложение" else "запрос открытия: $value"
+            "open_setting" ->
+                bridge.openSetting(value) to "открыть системную настройку: $value"
             "tap_text" -> {
                 if (isSensitiveControl(value)) {
                     false to "защищённое действие. Проверь экран и нажми вручную."
