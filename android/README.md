@@ -5,8 +5,9 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 ## HUD
 
 - OpenGL ES orb renderer ported from the desktop shader: refractive glass rim, chromatic dispersion, moving plasma, 180 morphing particles and animated state forms.
-- Seven named animated identities: Nyx, Alice, Cortana, Siri, Alexa, Google Assistant and Bixby. The selected name appears when cycling with the orb arrows.
+- Seven named animated identities: Nyx, Alice, Cortana, Siri, Alexa, Google Assistant and Bixby. The selected name appears when cycling with the orb arrows. Alice and Siri now use separate, layered animated light designs; Cortana and Google Assistant retain their existing visuals.
 - Compact one-line `Ask Nyx…` input immediately below the orb.
+- A dedicated top grip and the orb itself both drag the complete HUD; its last position is saved across restarts.
 - Microphone dictation and send/stop control in the same prompt pill.
 - Working/voice/done/error orb states.
 - Expandable response card below the input, rather than a separate control menu.

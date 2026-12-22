@@ -1113,3 +1113,13 @@ class ArrivalNoteTests(unittest.TestCase):
                               "Story - example.com", {})
         self.assertIn("SUCCESS: the link worked", note)
         self.assertNotIn("switch tabs", note)
+
+
+class VoiceSessionTimeoutTests(unittest.TestCase):
+    def test_voice_uses_long_session_timeout(self):
+        args = types.SimpleNamespace(timeout=60, voice_timeout=24 * 60 * 60)
+        self.assertEqual(v2_stream._effective_session_timeout(args, True), 24 * 60 * 60)
+
+    def test_typed_requests_keep_the_regular_timeout(self):
+        args = types.SimpleNamespace(timeout=60, voice_timeout=24 * 60 * 60)
+        self.assertEqual(v2_stream._effective_session_timeout(args, False), 60)

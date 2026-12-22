@@ -84,7 +84,7 @@ The native desktop app targets Windows 10/11 x64. A separate experimental Androi
 
 1. Download the latest **`Nyx-<version>-x64-setup.exe`** installer from this repository's [Releases](https://github.com/zmlsaggg/NyxExtended/releases/latest) and run it. It installs just for you, no admin prompt, and brings its own Python, so there's nothing else to set up.
 2. Optionally enter API keys for [Gemini](https://aistudio.google.com/apikey), [OpenAI](https://platform.openai.com/api-keys) and/or [xAI](https://console.x.ai). Leave any fields blank to add keys later in `/settings`. Keys are stored in Windows Credential Manager, never in a settings file.
-3. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, open `/settings`, and select **Voice AI**.
+3. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, open `/settings`, and select **Voice AI**. Live voice stays available until you stop it (with a 24-hour safety timeout); typed one-shot tasks keep their normal shorter timeout.
 
 Gemini Live remains the default. OpenAI Realtime and Grok Voice require their own API keys and are billed by their respective providers.
 

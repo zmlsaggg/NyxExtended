@@ -288,17 +288,28 @@ class NyxOrbView(context: Context) : GLSurfaceView(context) {
                 float glow = 0.0;
 
                 if (theme < 1.5) {
-                    float disc = 1.0 - smoothstep(0.91, 1.02, r);
-                    float rim = exp(-abs(r - 0.88) * 38.0);
-                    float side = abs(abs(p.x) - (p.y + 0.34) * 0.43);
-                    float glyphSides = (1.0 - smoothstep(0.035, 0.075, side)) * step(-0.34, p.y) * (1.0 - step(0.30, p.y));
-                    float crossbar = (1.0 - smoothstep(0.035, 0.075, abs(p.y - 0.105))) * step(abs(p.x), 0.17);
-                    float glyph = clamp(max(glyphSides, crossbar), 0.0, 1.0);
-                    col = mix(vec3(0.25, 0.12, 0.76), vec3(0.43, 0.22, 0.96), pulse * 0.22);
-                    col += vec3(0.30, 0.17, 0.55) * rim;
-                    col = mix(col, vec3(1.0, 0.99, 1.0), glyph);
-                    alpha = disc;
-                    glow = rim * 0.6 + glyph * 0.3;
+                    // Alice: layered amethyst/indigo aurora with a rotating four-petal energy core.
+                    // No flat purple disc or static letter: the light behaves like a living voice orb.
+                    float phase = a * 2.0 + r * 9.0 - t * 1.18
+                        + 0.42 * sin(a * 3.0 - t * 0.72);
+                    float petalA = exp(-powpos(abs(r - (0.48 + 0.11 * sin(a * 2.0 - t * 0.85))) / 0.075, 2.0));
+                    float petalB = exp(-powpos(abs(r - (0.31 + 0.055 * sin(a * 4.0 + t * 0.64))) / 0.052, 2.0));
+                    float ribbonA = exp(-abs(sin(phase)) * 7.0) * exp(-abs(r - 0.61) * 2.4);
+                    float ribbonB = exp(-abs(sin(phase * 0.73 + 1.2)) * 8.0) * exp(-abs(r - 0.77) * 3.8);
+                    float core = exp(-r * 4.6);
+                    float centerSpark = exp(-abs(sin(a * 2.0 - t * 0.9)) * 15.0) * exp(-r * 7.5);
+                    float rim = exp(-abs(r - 0.94) * 24.0);
+                    float pulseCore = 0.86 + 0.14 * pulse;
+                    vec3 violet = vec3(0.56, 0.22, 1.0);
+                    vec3 indigo = vec3(0.20, 0.30, 0.92);
+                    vec3 hue = mix(violet, indigo, 0.5 + 0.5 * sin(phase * 0.42 + t * 0.36));
+                    glow = petalA * 0.72 + petalB * 0.58 + ribbonA * 0.72 + ribbonB * 0.55 + core * 0.44;
+                    col = vec3(0.018, 0.012, 0.075)
+                        + hue * (petalA * 0.82 + petalB * 0.62 + ribbonA * 0.78 + ribbonB * 0.52 + core * 0.24);
+                    col += vec3(0.55, 0.43, 1.0) * (centerSpark * 0.78 + rim * 0.20);
+                    col += vec3(0.16, 0.54, 1.0) * ribbonB * 0.24;
+                    col *= pulseCore;
+                    alpha = clamp(glow * 0.82 + centerSpark * 0.20 + rim * 0.12, 0.0, 1.0);
                 } else if (theme < 2.5) {
                     float wobble = 0.018 * sin(t * 1.7);
                     float outer = exp(-abs(r - (0.66 + wobble)) * 62.0);
@@ -310,15 +321,28 @@ class NyxOrbView(context: Context) : GLSurfaceView(context) {
                     col += vec3(0.36, 0.82, 1.0) * (outer * 0.65 + inner * 0.42);
                     alpha = clamp(glow * 0.88 + exp(-abs(r - 0.58) * 9.0) * 0.12, 0.0, 1.0);
                 } else if (theme < 3.5) {
-                    float phase = a * 1.75 + r * 9.2 - t * 1.28 + sin(a * 3.0 + t * 0.8) * 0.42;
-                    float ribbonA = exp(-abs(sin(phase)) * 8.0) * exp(-abs(r - 0.57) * 2.4);
-                    float ribbonB = exp(-abs(sin(phase * 0.72 + 1.4)) * 10.0) * exp(-abs(r - 0.34) * 3.0);
-                    float core = exp(-r * 4.0);
-                    vec3 hue = skinWheel(fract(phase / 6.28318 + t * 0.045));
-                    glow = ribbonA * 0.9 + ribbonB * 0.62 + core * 0.36;
-                    col = vec3(0.035, 0.045, 0.11) + hue * (ribbonA * 0.9 + ribbonB * 0.62 + core * 0.24);
-                    col += vec3(0.58, 0.78, 1.0) * exp(-abs(r - 0.91) * 24.0) * 0.34;
-                    alpha = clamp(glow * 0.86 + core * 0.16, 0.0, 1.0);
+                    // Siri: a luminous opal lens with broad, fluid spectrum ribbons and a moving glass edge.
+                    // The color rolls around the sphere instead of forming two thin static-looking rings.
+                    float phase = a * 2.25 + r * 11.6 - t * 1.48
+                        + 0.58 * sin(a * 3.0 - t * 0.72) + 0.22 * cos(a * 5.0 + t * 0.48);
+                    float ribbonA = exp(-abs(sin(phase)) * 5.6) * exp(-powpos((r - 0.57) / 0.27, 2.0));
+                    float ribbonB = exp(-abs(sin(phase * 0.72 + 1.35)) * 6.8) * exp(-powpos((r - 0.34) / 0.22, 2.0));
+                    float ribbonC = exp(-abs(sin(phase * 1.31 - 1.8)) * 7.6) * exp(-powpos((r - 0.78) / 0.13, 2.0));
+                    float core = exp(-r * 3.65);
+                    float lens = 1.0 - smoothstep(0.84, 1.02, r);
+                    float rim = exp(-powpos((r - 0.92) / 0.055, 2.0));
+                    float spec = powpos(dot(p, normalize(vec2(-0.48, -0.86))) + 0.18, 12.0) * lens;
+                    vec3 hue = skinWheel(fract(a / 6.28318 + 0.055 * t + 0.075 * sin(r * 7.0 - t)));
+                    vec3 hueFlow = skinWheel(fract(phase / 6.28318 + t * 0.025));
+                    vec3 spectral = mix(hue, hueFlow, 0.48);
+                    glow = ribbonA * 0.72 + ribbonB * 0.62 + ribbonC * 0.44 + core * 0.34;
+                    col = vec3(0.018, 0.024, 0.075)
+                        + spectral * (ribbonA * 0.78 + ribbonB * 0.68 + ribbonC * 0.52 + core * 0.22);
+                    col += vec3(0.72, 0.83, 1.0) * (rim * 0.36 + spec * 0.34);
+                    col += vec3(1.0, 0.30, 0.66) * ribbonA * 0.10;
+                    col += vec3(0.12, 0.70, 1.0) * ribbonB * 0.10;
+                    col *= 0.78 + 0.22 * pulse;
+                    alpha = clamp((glow * 0.88 + core * 0.14 + rim * 0.12) * lens, 0.0, 1.0);
                 } else if (theme < 4.5) {
                     float ring = exp(-abs(r - (0.58 + 0.018 * sin(t * 1.8))) * 68.0);
                     float tailLine = abs(p.y - (0.62 - (p.x - 0.24) * 0.72));

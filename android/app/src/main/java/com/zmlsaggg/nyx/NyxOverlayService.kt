@@ -157,6 +157,21 @@ class NyxOverlayService : Service() {
             background = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
         }
 
+        // Small grab handle lets the user move the entire HUD without needing to drag the orb.
+        val dragHandle = FrameLayout(this).apply {
+            contentDescription = "Drag Nyx widget"
+            isClickable = true
+            val grip = View(this@NyxOverlayService).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(150, 178, 191, 215))
+                    cornerRadius = dp(3).toFloat()
+                }
+            }
+            addView(grip, FrameLayout.LayoutParams(dp(42), dp(4), Gravity.CENTER))
+            setOnTouchListener { _, event -> handleHudDrag(event, revealReplyOnTap = false) }
+        }
+        root.addView(dragHandle, LinearLayout.LayoutParams(dp(76), dp(18)))
+
         // Orb row: same visual hierarchy as the PC HUD, including subtle skin arrows.
         val orbRow = FrameLayout(this).apply {
             clipChildren = false
@@ -305,15 +320,22 @@ class NyxOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((display.widthPixels - availableWidth) / 2).coerceAtLeast(0)
-            y = dp(72)
+            val maxX = (display.widthPixels - availableWidth).coerceAtLeast(0)
+            val maxY = (display.heightPixels - dp(120)).coerceAtLeast(dp(12))
+            x = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt("hud_x", maxX / 2).coerceIn(0, maxX)
+            y = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt("hud_y", dp(72)).coerceIn(dp(12), maxY)
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             windowAnimations = android.R.style.Animation_Dialog
         }
         windowManager.addView(root, windowParams)
     }
 
-    private fun handleOrbTouch(event: MotionEvent): Boolean {
+    private fun handleOrbTouch(event: MotionEvent): Boolean =
+        handleHudDrag(event, revealReplyOnTap = true)
+
+    private fun handleHudDrag(event: MotionEvent, revealReplyOnTap: Boolean): Boolean {
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 dragRawX = event.rawX
@@ -338,11 +360,21 @@ class NyxOverlayService : Service() {
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (!dragged) {
-                    // A short tap on the sphere reveals the last answer; a drag moves the whole HUD.
+                if (dragged) {
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putInt("hud_x", windowParams.x)
+                        .putInt("hud_y", windowParams.y)
+                        .apply()
+                } else if (revealReplyOnTap) {
+                    // A short tap on the sphere reveals the last answer; dragging either handle moves the entire HUD.
                     if (replyCard.visibility == View.VISIBLE) replyCard.visibility = View.GONE
                     else if (replyText.text.isNotBlank()) replyCard.visibility = View.VISIBLE
                 }
+                dragged = false
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                dragged = false
                 return true
             }
         }
@@ -621,11 +653,13 @@ class NyxOverlayService : Service() {
                     override fun onEndOfSpeech() { setStatus("Recognizing…") }
                     override fun onError(error: Int) {
                         orb.setMode(NyxOrbView.Mode.IDLE)
+                        releaseSpeechRecognizer()
                         setStatus("Голос не распознан · попробуй ещё раз")
                     }
                     override fun onResults(results: Bundle?) {
                         orb.setMode(NyxOrbView.Mode.IDLE)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        releaseSpeechRecognizer()
                         if (text.isNotBlank()) {
                             promptInput.setText(text)
                             sendPrompt()
@@ -654,6 +688,15 @@ class NyxOverlayService : Service() {
         } catch (error: Exception) {
             orb.setMode(NyxOrbView.Mode.IDLE)
             setStatus("Микрофон недоступен: ${error.message ?: "ошибка"}")
+        }
+    }
+
+    private fun releaseSpeechRecognizer() {
+        val recognizer = speechRecognizer ?: return
+        speechRecognizer = null
+        ui.post {
+            try { recognizer.cancel() } catch (_: Exception) { }
+            try { recognizer.destroy() } catch (_: Exception) { }
         }
     }
 
