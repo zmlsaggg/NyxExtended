@@ -48,6 +48,10 @@ Nyx, on the other hand is a Skydive-style agent that's open source and Windows-f
 
 Nyx streams your screen and voice to the selected realtime provider — Gemini Live, OpenAI Realtime or Grok Voice — which hears you, sees what's happening and acts through Windows itself: buttons, fields and menus are pressed by name through UI Automation, and clicks go through a virtual cursor of its own, so your mouse stays yours. It talks back while it works, and it checks the screen before it says it's done.
 
+## Fork additions
+
+This fork is maintained by [@zmlsaggg](https://github.com/zmlsaggg). It keeps the upstream project's original authorship, attribution and license intact while extending the Windows client with additional realtime/API providers, animated assistant identities, a configurable desktop widget, repeatable task runs, context optimizations and an Android client scaffold.
+
 ## What it does
 
 - **Hears and sees at the same time.** One live session gets your voice and a video of your screen, so "this", "that tab" and "the one on the left" just work. You can talk over it, add to a request while it's running, or type a message into the bar and send it as synthesized speech without ending the live session.
@@ -119,6 +123,8 @@ Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, then type a request and press <kbd>Ent
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd>, or the mic button | Live voice: talk, interrupt, add to what it's doing |
 | Click the prompt while Live is active | Type a message and press <kbd>Enter</kbd>; Nyx speaks it into the same Live session |
 | Type <kbd>/settings</kbd> in the prompt | Change microphone, voice AI provider, API keys, brain, permissions and orb skin |
+| Unlock the orb | Drag Nyx to reposition it; drag the resize handle to change orb size |
+| Repeat control (↻) | Re-run the same typed API-brain task after each completed cycle; Stop ends the loop |
 | Unlock the orb | Drag Nyx to reposition it; drag the resize handle to change orb size |
 | Repeat control (↻) | Re-run the same typed API-brain task after each completed cycle; Stop ends the loop |
 | <kbd>F12</kbd>, <kbd>Esc</kbd> twice, or the stop button | Stop |
