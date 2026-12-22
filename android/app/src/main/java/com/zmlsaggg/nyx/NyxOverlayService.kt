@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
@@ -12,10 +13,14 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -23,35 +28,57 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.content.Context
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Android port of the Windows Nyx HUD:
+ *
+ *       animated Nocturne orb
+ *                |
+ *       [ Ask Nyx…          mic  send ]
+ *                |
+ *       optional response card
+ *
+ * The widget remains in this compact composition at all times. Settings are a separate
+ * screen, never the default expanded UI.
+ */
 class NyxOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var windowParams: WindowManager.LayoutParams
-    private lateinit var root: FrameLayout
-    private lateinit var orb: TextView
-    private lateinit var panel: LinearLayout
-    private lateinit var transcript: TextView
+    private lateinit var root: LinearLayout
+    private lateinit var orb: NyxOrbView
     private lateinit var promptInput: EditText
+    private lateinit var micButton: TextView
+    private lateinit var sendButton: TextView
+    private lateinit var statusText: TextView
+    private lateinit var replyCard: LinearLayout
+    private lateinit var replyText: TextView
+
     private val ui = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
-    private var expanded = false
-    private var startRawX = 0f
-    private var startRawY = 0f
-    private var startWindowX = 0
-    private var startWindowY = 0
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val cancelled = AtomicBoolean(false)
+    private var active = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var skinIndex = 0
+
+    private var dragRawX = 0f
+    private var dragRawY = 0f
+    private var dragWindowX = 0
+    private var dragWindowY = 0
     private var dragged = false
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        skinIndex = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("orb_skin", 0)
         createNotificationChannel()
         startAssistantForeground()
     }
@@ -62,13 +89,16 @@ class NyxOverlayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!::root.isInitialized) attachOverlay()
+        if (!::root.isInitialized) attachHud()
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        cancelled.set(true)
+        try { speechRecognizer?.cancel(); speechRecognizer?.destroy() } catch (_: Exception) { }
+        speechRecognizer = null
         if (::root.isInitialized) {
             try { windowManager.removeView(root) } catch (_: Exception) { }
         }
@@ -84,8 +114,8 @@ class NyxOverlayService : Service() {
         val notification = if (Build.VERSION.SDK_INT >= 26) {
             Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("Nyx активна")
-                .setContentText("Плавающий Android-ассистент работает. Нажми, чтобы открыть настройки.")
+                .setContentTitle("Nyx active")
+                .setContentText("Nyx HUD is visible above your apps.")
                 .setContentIntent(openApp)
                 .setOngoing(true)
                 .build()
@@ -93,8 +123,8 @@ class NyxOverlayService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("Nyx активна")
-                .setContentText("Плавающий Android-ассистент работает.")
+                .setContentTitle("Nyx active")
+                .setContentText("Nyx HUD is visible above your apps.")
                 .setContentIntent(openApp)
                 .setOngoing(true)
                 .build()
@@ -109,226 +139,299 @@ class NyxOverlayService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL_ID, "Nyx overlay", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Persistent notification while the Nyx floating assistant is active."
+                description = "Persistent notification while the Nyx HUD is active."
             }
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
         }
     }
 
-    private fun attachOverlay() {
-        root = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
-        orb = TextView(this).apply {
-            text = "N"
-            textSize = 25f
-            gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            setTextColor(Color.rgb(224, 255, 246))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(55, 181, 145), Color.rgb(19, 77, 78), Color.rgb(20, 26, 40))
-            ).apply {
-                shape = GradientDrawable.OVAL
-                setStroke(dp(2), Color.rgb(145, 255, 217))
-            }
-            elevation = dp(12).toFloat()
+    private fun attachHud() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(7), dp(3), dp(7), dp(4))
+            clipChildren = false
+            clipToPadding = false
+            background = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
+        }
+
+        // Orb row: same visual hierarchy as the PC HUD, including subtle skin arrows.
+        val orbRow = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        orb = NyxOrbView(this).apply {
+            setSkin(skinIndex)
+            setMode(NyxOrbView.Mode.IDLE)
             setOnTouchListener { _, event -> handleOrbTouch(event) }
         }
-        panel = buildPanel()
-        panel.visibility = View.GONE
-        root.addView(panel, FrameLayout.LayoutParams(dp(324), dp(480), Gravity.TOP or Gravity.START))
-        root.addView(orb, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.TOP or Gravity.START))
+        val orbSize = dp(104)
+        orbRow.addView(orb, FrameLayout.LayoutParams(orbSize, orbSize, Gravity.CENTER))
+
+        orbRow.addView(skinArrow("‹") { cycleSkin(-1) }, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER_VERTICAL or Gravity.START))
+        orbRow.addView(skinArrow("›") { cycleSkin(1) }, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER_VERTICAL or Gravity.END))
+        val settings = hudIcon("⚙", 18f).apply {
+            contentDescription = "Nyx settings"
+            setOnClickListener {
+                startActivity(Intent(this@NyxOverlayService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        orbRow.addView(settings, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.TOP or Gravity.END))
+        root.addView(orbRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(104)))
+
+        // Desktop-inspired matte slate prompt pill.
+        val promptPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(17), dp(2), dp(7), dp(2))
+            background = slatePill()
+            elevation = dp(9).toFloat()
+        }
+
+        promptInput = EditText(this).apply {
+            hint = "Ask Nyx…"
+            textSize = 15f
+            setTextColor(Color.rgb(245, 246, 250))
+            setHintTextColor(Color.argb(135, 240, 242, 248))
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setPadding(0, 0, dp(6), 0)
+            background = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
+            setSingleLine(true)
+            maxLines = 1
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_NULL) {
+                    if (active) stopCurrentRun() else sendPrompt()
+                    true
+                } else false
+            }
+            setOnClickListener { focusPrompt() }
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) makeWindowFocusable()
+            }
+        }
+        promptPill.addView(promptInput, LinearLayout.LayoutParams(0, dp(48), 1f))
+
+        micButton = hudIcon("♩", 21f).apply {
+            contentDescription = "Speak to Nyx"
+            setOnClickListener { startSpeechInput() }
+        }
+        promptPill.addView(micButton, LinearLayout.LayoutParams(dp(42), dp(44)))
+        sendButton = hudIcon("↑", 23f, accent = true).apply {
+            contentDescription = "Send command"
+            setOnClickListener { if (active) stopCurrentRun() else sendPrompt() }
+        }
+        promptPill.addView(sendButton, LinearLayout.LayoutParams(dp(42), dp(44)))
+        root.addView(promptPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54))
+            .apply { topMargin = dp(1) })
+
+        statusText = TextView(this).apply {
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(170, 184, 209))
+            letterSpacing = 0.025f
+            visibility = View.GONE
+        }
+        root.addView(statusText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24))
+            .apply { topMargin = dp(4) })
+
+        // The reply surface expands down from the prompt, like the PC caption card.
+        replyCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(17), dp(13), dp(17), dp(13))
+            background = slateCard()
+            elevation = dp(10).toFloat()
+            visibility = View.GONE
+        }
+        val replyHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        replyHeader.addView(TextView(this).apply {
+            text = "NYX"
+            textSize = 10f
+            letterSpacing = 0.14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.rgb(151, 164, 205))
+        }, LinearLayout.LayoutParams(0, dp(17), 1f))
+        replyHeader.addView(hudIcon("×", 17f).apply {
+            contentDescription = "Hide reply"
+            setOnClickListener { replyCard.visibility = View.GONE }
+        }, LinearLayout.LayoutParams(dp(28), dp(26)))
+        replyCard.addView(replyHeader)
+
+        replyText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.rgb(238, 239, 246))
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setLineSpacing(dp(4).toFloat(), 1f)
+            textIsSelectable = true
+        }
+        replyCard.addView(replyText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(5) })
+        root.addView(replyCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(9) })
+
+        val display = resources.displayMetrics
+        val availableWidth = (display.widthPixels - dp(24)).coerceAtLeast(dp(280))
         windowParams = WindowManager.LayoutParams(
-            dp(66), dp(66),
+            availableWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(18)
-            y = dp(170)
+            x = ((display.widthPixels - availableWidth) / 2).coerceAtLeast(0)
+            y = dp(72)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            windowAnimations = android.R.style.Animation_Dialog
         }
         windowManager.addView(root, windowParams)
-    }
-
-    private fun buildPanel(): LinearLayout {
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(13), dp(14), dp(13))
-            background = rounded(Color.rgb(12, 16, 25), 22, Color.rgb(67, 117, 111))
-            elevation = dp(16).toFloat()
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(this).apply {
-            text = "NYX  /  ANDROID"
-            textSize = 14f
-            letterSpacing = 0.08f
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            setTextColor(Color.rgb(150, 255, 216))
-        }
-        header.addView(title, LinearLayout.LayoutParams(0, dp(36), 1f))
-        header.addView(chip("Свернуть") { collapsePanel() }, wrap())
-        header.addView(chip("×") { stopSelf() }, marginStart(6))
-        outer.addView(header)
-
-        val status = TextView(this).apply {
-            text = "Команды Android · AI + Accessibility"
-            textSize = 11f
-            setTextColor(Color.rgb(133, 151, 170))
-        }
-        outer.addView(status, margin(top = 2, bottom = 8))
-
-        val messageScroll = ScrollView(this).apply {
-            isFillViewport = true
-            background = rounded(Color.rgb(20, 26, 38), 13)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        transcript = TextView(this).apply {
-            text = "Nyx подключена.\n\nНапример: «Открой YouTube», «Включи быстрые настройки», «Нажми Поиск и введи коты».\n\nСначала включи Nyx Accessibility в системных настройках."
-            textSize = 13f
-            setTextColor(Color.rgb(218, 227, 238))
-            setLineSpacing(dp(3).toFloat(), 1f)
-        }
-        messageScroll.addView(transcript)
-        outer.addView(messageScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ).apply { bottomMargin = dp(10) })
-
-        promptInput = EditText(this).apply {
-            hint = "Скажи Nyx, что сделать с телефоном…"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.rgb(118, 130, 148))
-            setPadding(dp(11), dp(10), dp(11), dp(10))
-            background = rounded(Color.rgb(29, 37, 51), 12, Color.rgb(49, 64, 79))
-            minLines = 2
-            maxLines = 3
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) { sendPrompt(); true } else false
-            }
-        }
-        outer.addView(promptInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(74))
-            .apply { bottomMargin = dp(8) })
-
-        val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        sendRow.addView(chip("Отправить") { sendPrompt() }, LinearLayout.LayoutParams(0, dp(40), 1f))
-        sendRow.addView(chip("Экран") { showScreenContext() }, marginStart(7))
-        outer.addView(sendRow, margin(bottom = 8))
-
-        val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        shortcuts.addView(chip("Назад") { runShortcut("back") }, LinearLayout.LayoutParams(0, dp(36), 1f))
-        shortcuts.addView(chip("Домой") { runShortcut("home") }, LinearLayout.LayoutParams(0, dp(36), 1f).apply { leftMargin = dp(5) })
-        shortcuts.addView(chip("Уведомления") { runShortcut("notifications") }, LinearLayout.LayoutParams(0, dp(36), 1.35f).apply { leftMargin = dp(5) })
-        outer.addView(shortcuts)
-        return outer
     }
 
     private fun handleOrbTouch(event: MotionEvent): Boolean {
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                startRawX = event.rawX
-                startRawY = event.rawY
-                startWindowX = windowParams.x
-                startWindowY = windowParams.y
+                dragRawX = event.rawX
+                dragRawY = event.rawY
+                dragWindowX = windowParams.x
+                dragWindowY = windowParams.y
                 dragged = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = (event.rawX - startRawX).toInt()
-                val dy = (event.rawY - startRawY).toInt()
+                val dx = (event.rawX - dragRawX).toInt()
+                val dy = (event.rawY - dragRawY).toInt()
                 if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) dragged = true
                 if (dragged) {
-                    windowParams.x = startWindowX + dx
-                    windowParams.y = startWindowY + dy
+                    val display = resources.displayMetrics
+                    val maxX = (display.widthPixels - root.width).coerceAtLeast(0)
+                    val maxY = (display.heightPixels - root.height).coerceAtLeast(dp(20))
+                    windowParams.x = (dragWindowX + dx).coerceIn(0, maxX)
+                    windowParams.y = (dragWindowY + dy).coerceIn(dp(12), maxY)
                     windowManager.updateViewLayout(root, windowParams)
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (!dragged) expandPanel()
+                if (!dragged) {
+                    // A short tap on the sphere reveals the last answer; a drag moves the whole HUD.
+                    if (replyCard.visibility == View.VISIBLE) replyCard.visibility = View.GONE
+                    else if (replyText.text.isNotBlank()) replyCard.visibility = View.VISIBLE
+                }
                 return true
             }
         }
         return false
     }
 
-    private fun expandPanel() {
-        if (expanded) return
-        expanded = true
-        orb.visibility = View.GONE
-        panel.visibility = View.VISIBLE
-        windowParams.width = dp(324)
-        windowParams.height = dp(480)
-        windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        windowParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        windowManager.updateViewLayout(root, windowParams)
+    private fun focusPrompt() {
+        makeWindowFocusable()
+        promptInput.requestFocus()
+        promptInput.post {
+            try {
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .showSoftInput(promptInput, InputMethodManager.SHOW_IMPLICIT)
+            } catch (_: Exception) { }
+        }
     }
 
-    private fun collapsePanel() {
-        if (!expanded) return
+    private fun makeWindowFocusable() {
+        if (windowParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0) {
+            windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            windowManager.updateViewLayout(root, windowParams)
+        }
+    }
+
+    private fun releaseKeyboardFocus() {
         try {
-            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(promptInput.windowToken, 0)
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(promptInput.windowToken, 0)
         } catch (_: Exception) { }
-        expanded = false
-        panel.visibility = View.GONE
-        orb.visibility = View.VISIBLE
-        windowParams.width = dp(66)
-        windowParams.height = dp(66)
-        windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        windowManager.updateViewLayout(root, windowParams)
+        promptInput.clearFocus()
+        ui.postDelayed({
+            if (::root.isInitialized && !promptInput.hasFocus()) {
+                windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                try { windowManager.updateViewLayout(root, windowParams) } catch (_: Exception) { }
+            }
+        }, 180)
     }
 
     private fun sendPrompt() {
         val command = promptInput.text.toString().trim()
-        if (command.isEmpty()) return
+        if (command.isEmpty() || active) return
         promptInput.setText("")
-        append("Ты: $command")
+        releaseKeyboardFocus()
         val bridge = NyxAccessibilityService.instance
         if (bridge == null) {
-            append("Nyx: включи «Nyx accessibility bridge» в Настройки → Спец. возможности. Без этого Android не разрешает управлять элементами экрана.")
+            orb.setMode(NyxOrbView.Mode.STOPPED)
+            setStatus("Accessibility service is off")
+            appendReply("Включи «Nyx — управление Android» в настройках специальных возможностей.")
             return
         }
-        append("Nyx: анализирую экран и команду…")
+
+        cancelled.set(false)
+        active = true
+        updateControls()
+        orb.setMode(NyxOrbView.Mode.WORKING)
+        setStatus("Working…")
+        appendReply("Ты · $command\nNyx · анализирует экран…")
+
         worker.submit {
             try {
                 val screen = bridge.readVisibleScreen()
+                if (cancelled.get()) return@submit
                 val answer = AndroidAgentClient.ask(this, command, screen)
                 ui.post {
-                    append("Nyx: ${answer.reply}")
+                    if (cancelled.get()) return@post
+                    appendReply("\n\n${answer.reply}")
                     if (answer.actions.isEmpty()) {
-                        append("Действий не требуется.")
+                        finishRun()
                     } else {
                         runActionSequence(bridge, answer.actions, 0)
                     }
                 }
             } catch (error: Exception) {
-                ui.post { append("Ошибка: ${error.message ?: error.javaClass.simpleName}") }
+                ui.post {
+                    if (!cancelled.get()) {
+                        appendReply("\n\nОшибка · ${error.message ?: error.javaClass.simpleName}")
+                        finishRun(error = true)
+                    }
+                }
             }
         }
     }
 
-    private fun runActionSequence(
-        bridge: NyxAccessibilityService,
-        actions: List<NyxAction>,
-        index: Int
-    ) {
-        if (index >= actions.size) return
+    private fun runActionSequence(bridge: NyxAccessibilityService, actions: List<NyxAction>, index: Int) {
+        if (cancelled.get()) return
+        if (index >= actions.size) {
+            finishRun()
+            return
+        }
         val action = actions[index]
         val outcome = executeAction(bridge, action)
-        append("${index + 1}. ${action.type}: ${if (outcome.first) "выполнено" else "не выполнено"} — ${outcome.second}")
-        if (!outcome.first || index + 1 >= actions.size) return
-        val delay = if (action.type == "open_app" || action.type == "open_setting") 1200L else 500L
+        appendReply("\n${index + 1}. ${action.type}: ${if (outcome.first) "готово" else "не выполнено"} — ${outcome.second}")
+        if (!outcome.first) {
+            finishRun(error = true)
+            return
+        }
+        if (index + 1 >= actions.size) {
+            finishRun()
+            return
+        }
+        val delay = if (action.type == "open_app" || action.type == "open_setting") 1350L else 500L
         ui.postDelayed({
-            if (NyxAccessibilityService.instance === bridge) {
+            if (NyxAccessibilityService.instance === bridge && !cancelled.get()) {
                 runActionSequence(bridge, actions, index + 1)
-            } else {
-                append("Действия остановлены: служба доступности отключилась.")
+            } else if (!cancelled.get()) {
+                appendReply("\nДействия остановлены: служба доступности отключилась.")
+                finishRun(error = true)
             }
         }, delay)
     }
@@ -342,18 +445,17 @@ class NyxOverlayService : Service() {
             "back", "home", "recents", "notifications", "quick_settings" ->
                 bridge.global(action.type) to "системное действие ${action.type}"
             "open_app" ->
-                bridge.launchApp(value) to if (value.isBlank()) "не указано приложение" else "запрос открытия: $value"
+                bridge.launchApp(value) to "открыть приложение: $value"
             "open_setting" ->
                 bridge.openSetting(value) to "открыть системную настройку: $value"
             "tap_text" -> {
                 if (isSensitiveControl(value)) {
-                    false to "защищённое действие. Проверь экран и нажми вручную."
+                    false to "защищённое действие — проверь экран и подтверди вручную"
                 } else {
                     bridge.tapText(value) to "элемент: $value"
                 }
             }
-            "type_text" ->
-                bridge.typeIntoFocusedField(value) to "ввод в активное поле"
+            "type_text" -> bridge.typeIntoFocusedField(value) to "ввод в активное поле"
             "scroll_up" -> bridge.scroll("up") to "прокрутка вверх"
             "scroll_down" -> bridge.scroll("down") to "прокрутка вниз"
             "swipe_up" -> bridge.swipe("up") to "свайп вверх"
@@ -375,60 +477,167 @@ class NyxOverlayService : Service() {
         return blocked.any(value::contains)
     }
 
-    private fun showScreenContext() {
-        val bridge = NyxAccessibilityService.instance
-        if (bridge == null) {
-            append("Nyx: Accessibility пока не включён.")
+    private fun finishRun(error: Boolean = false) {
+        active = false
+        updateControls()
+        orb.setMode(if (error) NyxOrbView.Mode.STOPPED else NyxOrbView.Mode.DONE)
+        setStatus(if (error) "Needs attention" else "Done")
+        ui.postDelayed({
+            if (!active && ::orb.isInitialized) {
+                orb.setMode(NyxOrbView.Mode.IDLE)
+                statusText.visibility = View.GONE
+            }
+        }, 1900)
+    }
+
+    private fun stopCurrentRun() {
+        cancelled.set(true)
+        active = false
+        updateControls()
+        orb.setMode(NyxOrbView.Mode.STOPPED)
+        setStatus("Stopped")
+        appendReply("\nОстановлено пользователем.")
+        ui.postDelayed({
+            if (!active && ::orb.isInitialized) {
+                orb.setMode(NyxOrbView.Mode.IDLE)
+                statusText.visibility = View.GONE
+            }
+        }, 1500)
+    }
+
+    private fun startSpeechInput() {
+        if (active) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            setStatus("Разреши микрофон в приложении Nyx")
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return
         }
-        append("Экран сейчас:\n${bridge.readVisibleScreen(2200)}")
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setStatus("Распознавание речи недоступно")
+            return
+        }
+        try {
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        orb.setMode(NyxOrbView.Mode.VOICE)
+                        setStatus("Listening…")
+                    }
+                    override fun onBeginningOfSpeech() { setStatus("Listening…") }
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() { setStatus("Recognizing…") }
+                    override fun onError(error: Int) {
+                        orb.setMode(NyxOrbView.Mode.IDLE)
+                        setStatus("Голос не распознан · попробуй ещё раз")
+                    }
+                    override fun onResults(results: Bundle?) {
+                        orb.setMode(NyxOrbView.Mode.IDLE)
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (text.isNotBlank()) {
+                            promptInput.setText(text)
+                            sendPrompt()
+                        } else {
+                            setStatus("Не удалось распознать речь")
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (!partial.isNullOrBlank()) {
+                            promptInput.setText(partial)
+                            promptInput.setSelection(promptInput.text.length)
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+            }
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи команду для Nyx")
+            }
+            speechRecognizer?.startListening(intent)
+        } catch (error: Exception) {
+            orb.setMode(NyxOrbView.Mode.IDLE)
+            setStatus("Микрофон недоступен: ${error.message ?: "ошибка"}")
+        }
     }
 
-    private fun runShortcut(action: String) {
-        val bridge = NyxAccessibilityService.instance
-        if (bridge == null) append("Включи Nyx Accessibility в системных настройках.")
-        else append(if (bridge.global(action)) "Nyx: $action" else "Nyx: Android отклонил действие $action")
+    private fun updateControls() {
+        sendButton.text = if (active) "■" else "↑"
+        sendButton.contentDescription = if (active) "Stop Nyx" else "Send command"
+        micButton.isEnabled = !active
+        micButton.alpha = if (active) 0.35f else 1f
     }
 
-    private fun append(line: String) {
-        if (!::transcript.isInitialized) return
-        transcript.append("\n\n$line")
-        val parent = transcript.parent
-        if (parent is ScrollView) parent.post { parent.fullScroll(View.FOCUS_DOWN) }
+    private fun setStatus(text: String) {
+        statusText.text = text
+        statusText.visibility = View.VISIBLE
     }
 
-    private fun chip(title: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = title
-            gravity = Gravity.CENTER
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(Color.rgb(206, 243, 230))
-            background = rounded(Color.rgb(34, 57, 61), 11, Color.rgb(63, 109, 101))
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            isClickable = true
-            isFocusable = true
+    private fun appendReply(line: String) {
+        val previous = if (::replyText.isInitialized) replyText.text.toString() else ""
+        val combined = (previous + line).takeLast(2600)
+        replyText.text = combined
+        replyCard.visibility = View.VISIBLE
+        if (::root.isInitialized) {
+            root.post {
+                try { windowManager.updateViewLayout(root, windowParams) } catch (_: Exception) { }
+            }
+        }
+    }
+
+    private fun cycleSkin(delta: Int) {
+        skinIndex = (skinIndex + delta + 7) % 7
+        orb.setSkin(skinIndex)
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("orb_skin", skinIndex).apply()
+    }
+
+    private fun handleUnusedTap() = Unit
+
+    private fun skinArrow(glyph: String, onClick: () -> Unit): TextView =
+        hudIcon(glyph, 25f).apply {
+            alpha = 0.43f
+            contentDescription = if (glyph == "‹") "Previous orb skin" else "Next orb skin"
             setOnClickListener { onClick() }
         }
 
-    private fun rounded(color: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radiusDp).toFloat()
-        if (stroke != null) setStroke(dp(1), stroke)
+    private fun hudIcon(glyph: String, size: Float, accent: Boolean = false): TextView =
+        TextView(this).apply {
+            text = glyph
+            gravity = Gravity.CENTER
+            textSize = size
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            setTextColor(if (accent) Color.rgb(191, 207, 255) else Color.rgb(224, 228, 240))
+            if (accent) background = GradientDrawable().apply {
+                setColor(Color.rgb(38, 42, 59))
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.rgb(66, 72, 100))
+            }
+            isClickable = true
+            isFocusable = true
+        }
+
+    private fun slatePill() = GradientDrawable().apply {
+        setColor(Color.rgb(21, 21, 24))
+        cornerRadius = dp(30).toFloat()
+        setStroke(dp(1), Color.rgb(42, 42, 47))
+    }
+
+    private fun slateCard() = GradientDrawable().apply {
+        setColor(Color.rgb(21, 21, 24))
+        cornerRadius = dp(18).toFloat()
+        setStroke(dp(1), Color.rgb(42, 42, 47))
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    private fun wrap() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
-    private fun margin(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
-    private fun marginStart(value: Int) = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
-        leftMargin = dp(value)
-    }
-
     companion object {
         private const val CHANNEL_ID = "nyx_android_overlay"
         private const val NOTIFICATION_ID = 7104
+        private const val PREFS = "nyx_android_settings"
     }
 }
