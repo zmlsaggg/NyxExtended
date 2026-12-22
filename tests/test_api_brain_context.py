@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "nyx"))
 import api_brain
+import brains
 
 
 class ContextCompactionTests(unittest.TestCase):
@@ -24,6 +25,11 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertEqual(messages[0]["tool_calls"], calls)
         self.assertLess(len(messages[0]["content"]), 750)
 
+
+    def test_api_brains_remain_selectable_without_keys(self):
+        names = brains.options()
+        for name in ("Gemini API", "Grok API", "DeepSeek", "OpenAI", "OpenRouter"):
+            self.assertIn(name, names)
 
     def test_standard_api_brains_use_saved_provider_keys_and_vision_models(self):
         config = json.loads((pathlib.Path(__file__).resolve().parents[1] / "nyx" / "brains.json").read_text(encoding="utf-8"))
