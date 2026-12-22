@@ -730,17 +730,19 @@ async def _run_repeat_supervisor(args: argparse.Namespace) -> int:
         return 0
     child_args = _repeat_child_argv(sys.argv[1:], goal)
     cycle = 0
-    creationflags = 0x08000000 if os.name == "nt" else 0
     while True:
         cycle += 1
         print("@@status " + json.dumps({"state": "working", "caption": f"Repeat cycle {cycle}"}),
               flush=True)
+        spawn_options = {
+            "stdin": asyncio.subprocess.DEVNULL,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            spawn_options["creationflags"] = 0x08000000
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, str(Path(__file__).resolve()), *child_args,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            creationflags=creationflags,
+            sys.executable, str(Path(__file__).resolve()), *child_args, **spawn_options,
         )
         final_payload: dict[str, Any] | None = None
         assert proc.stdout is not None
@@ -814,6 +816,12 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     if voice:
         cfg["system_instruction"] = f"{STREAM_INSTRUCTION}{extra}\n{VOICE_INSTRUCTION}" + (
             f"\nFIRST TASK: {goal}" if goal else "")
+        if os.environ.get("SLIP_WAKE_WORD", "0") == "1":
+            cfg["system_instruction"] += (
+                "\nWAKE-NAME MODE: Do not speak, act, or begin a task while waiting. "
+                "Only activate when the user's first spoken words include Nyx, Nix, Cortana, or Alice. "
+                "After a task ends, require the wake name again. Never infer that unrelated speech is a command."
+            )
         cfg["input_audio_transcription"] = {}
         cfg["output_audio_transcription"] = {}
         # End the user's turn after a short pause so acting starts sooner (default waits longer).
