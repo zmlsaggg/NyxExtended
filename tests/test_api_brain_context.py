@@ -33,6 +33,10 @@ class ContextCompactionTests(unittest.TestCase):
 
     def test_standard_api_brains_use_saved_provider_keys_and_vision_models(self):
         config = json.loads((pathlib.Path(__file__).resolve().parents[1] / "nyx" / "brains.json").read_text(encoding="utf-8"))
+        for name in ("Gemini API", "Grok API", "DeepSeek", "OpenAI", "OpenRouter"):
+            cmd = config["drivers"][name]["cmd"]
+            self.assertIn("--max-turns", cmd)
+            self.assertEqual(cmd[cmd.index("--max-turns") + 1], "200")
         self.assertIn("GEMINI_API_KEY", " ".join(config["drivers"]["Gemini API"]["cmd"]))
         self.assertIn("gemini-2.5-flash", config["drivers"]["Gemini API"]["cmd"])
         self.assertIn("XAI_API_KEY", " ".join(config["drivers"]["Grok API"]["cmd"]))
