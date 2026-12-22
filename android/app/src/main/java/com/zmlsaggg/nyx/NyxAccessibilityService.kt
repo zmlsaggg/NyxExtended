@@ -171,7 +171,7 @@ class NyxAccessibilityService : AccessibilityService() {
             value.contains("apps") || value.contains("приложен") ->
                 Settings.ACTION_APPLICATION_SETTINGS
             value.contains("notification") || value.contains("уведомлен") ->
-                Settings.ACTION_NOTIFICATION_SETTINGS
+                Settings.ACTION_APP_NOTIFICATION_SETTINGS
             value.contains("location") || value.contains("геолокац") ->
                 Settings.ACTION_LOCATION_SOURCE_SETTINGS
             value.contains("accessibility") || value.contains("спец") ->
@@ -179,7 +179,13 @@ class NyxAccessibilityService : AccessibilityService() {
             else -> Settings.ACTION_SETTINGS
         }
         return try {
-            startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val intent = Intent(action).apply {
+                if (action == Settings.ACTION_APP_NOTIFICATION_SETTINGS) {
+                    putExtra("android.provider.extra.APP_PACKAGE", packageName)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
             true
         } catch (_: Exception) { false }
     }
