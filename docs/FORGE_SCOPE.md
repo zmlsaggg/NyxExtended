@@ -4,7 +4,9 @@
 
 NyxExtended does not copy the full upstream Forge research tree into the shipping desktop agent.
 
-Upstream Forge is a separate research/training workflow. Its README and phase notes describe local Holo snapshots, separately prepared datasets, trained checkpoints, and GPU-oriented Python tooling. Those artifacts are not part of the ordinary Nyx runtime and are not reproducible from the desktop installer alone.
+Upstream Forge is a separate research/training workflow, not a ready-to-call Nyx runtime module. Its `fast_ground.py` inference path constructs a `Grounder` from a local Holo 3.1-4B snapshot (`results/holo_processor`), locally trained spatial/attention weights (`results/nyx_attention/attention.pt`), a calibrated `policy.json`, and the verified Stage 2 model/probe mirror. It uses PyTorch, Transformers and a CUDA GPU. These assets are not part of the ordinary Nyx installer and are not reproducible from the desktop install alone.
+
+The Forge API returns a proposed image-local point and a route label (`direct`, `generation`, or `abstain`). It deliberately does not move the pointer or click. Its own README warns that confidence is not a calibrated probability that a click is safe. A Nyx integration would therefore still need to pass every proposal through the existing window fences, accessibility checks, fresh-frame verification and action authorization.
 
 The research material also references external datasets and model artifacts whose redistribution terms are not consistently clear from the repository documentation. For that reason, this fork does not redistribute checkpoints, datasets, or training outputs.
 
