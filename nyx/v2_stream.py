@@ -4393,7 +4393,8 @@ class StreamAgent:
         open, re-arm on the current intent and keep listening."""
         if status in ("done", "unverified", "halted", "error"):
             self._task_live = False
-        if self._wake_word_enabled and status in ("done", "unverified", "halted", "error"):
+        if self._wake_word_enabled:
+            # One wake name authorizes one request only. Re-arm after every task boundary.
             self._wake_armed = False
             self._wake_expires_at = 0.0
         self._hold_since = None                      # a hold from the ending task must not linger
@@ -7572,6 +7573,14 @@ class StreamAgent:
                                 status = "halted"
                                 break
                             name = _get(call, "name", "")
+                            if self._wake_word_enabled and not self._wake_armed and name != "done":
+                                await self._respond(call, {
+                                    "ok": False, "status": "wake_word_required",
+                                    "message": "Wake-name mode is enabled. Do not execute or inspect tools yet. "
+                                               "Wait until the user says Nyx, Cortana or Alice."
+                                })
+                                self._last_activity = time.perf_counter()
+                                continue
                             if persistent and getattr(self, "_awaiting_speech", False) and name != "wait":
                                 # Voice: the last task is done. Usually the model is repeating the
                                 # old request (live: the SD card added four times), but Gemini does
