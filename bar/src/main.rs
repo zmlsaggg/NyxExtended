@@ -1887,7 +1887,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 app.locked = !app.locked;
                 app.persist_widget_settings();
             } else if app.settings_rect.contains(x, y) {
-                app.open_settings();
+                if app.settings.is_some() { app.settings = None; } else { app.open_settings(); }
             } else if app.resize_rect.contains(x, y) && !app.locked {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
