@@ -595,7 +595,8 @@ impl App {
                 self.input.clear();
                 self.cap_h = 0.0;
                 self.copied_at = None;
-                self.prewarm(self.target);
+                // The Python agent imports the screen/audio stack. Keep that warm-up off the
+                // first user interaction: the process is started at app launch instead.
                 if !film() {
                     self.allow_focus(true);
                     let _ = SetForegroundWindow(self.hwnd);
@@ -1943,6 +1944,7 @@ fn main() -> windows::core::Result<()> {
         let mut gfx = Gfx::new(hwnd, px_w as u32, px_h as u32)?;
         gfx.capture_backdrop(pos_x, pos_y, px_w as u32, px_h as u32);
 
+        let initial_target = pick_target(GetForegroundWindow(), hwnd);
         let mut app = Box::new(App {
             hwnd,
             gfx,
@@ -1977,7 +1979,7 @@ fn main() -> windows::core::Result<()> {
                 .filter(|s| ORB_SKINS.contains(&s.as_str())).unwrap_or_else(|| "Nyx".to_string()),
             settings_rows: Vec::new(),
             devices: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
-            target: None,
+            target: initial_target,
             cap_h: 0.0,
             pill_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -2010,6 +2012,9 @@ fn main() -> windows::core::Result<()> {
         });
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
+        // Start importing Python's Windows capture/audio stack while the HUD is already
+        // appearing, so the first task does not pay the cold-start cost.
+        if !film() { app.prewarm(app.target); }
         // Ctrl+Space opens the bar, Ctrl+Shift+Space talks (SLIP_HOTKEY_F8=1: F8 / Shift+F8).
         let (key, base) = if hotkey_f8() { (VK_F8, 0) } else { (VK_SPACE, MOD_CONTROL.0) };
         let _ = RegisterHotKey(Some(hwnd), HOTKEY_TOGGLE, HOT_KEY_MODIFIERS(base | MOD_NOREPEAT.0), key);
