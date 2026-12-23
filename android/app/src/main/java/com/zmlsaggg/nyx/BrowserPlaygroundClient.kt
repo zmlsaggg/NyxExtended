@@ -248,6 +248,7 @@ object BrowserPlaygroundClient {
                                 try {
                                     val candidate = JSONObject(raw.substring(start, index + 1))
                                     if ((candidate.has("reply") || candidate.has("actions")) &&
+                                        candidate.optString("reply") != "короткий ответ по-русски" &&
                                         candidate.has("done") && !candidate.isNull("done")
                                     ) result = candidate
                                 } catch (_: Exception) { }

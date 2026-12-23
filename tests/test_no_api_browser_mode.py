@@ -33,6 +33,25 @@ class NoApiBrowserModeTests(unittest.TestCase):
         self.assertNotIn("4111 1111 1111 1111", value)
         self.assertIn("Continue", value)
 
+    def test_observation_parser_keeps_outer_screen_json(self):
+        import json
+        payload = {
+            "visible_controls": "Edit: Search",
+            "screen_text_now": 'Example output: {"reply":"not an observation","done":false}',
+        }
+        parsed = no_api_browser._observation(json.dumps(payload))
+        self.assertEqual(parsed["visible_controls"], "Edit: Search")
+        self.assertIn("not an observation", parsed["screen_text_now"])
+
+    def test_response_parser_ignores_json_schema_example(self):
+        schema = '{"reply":"short Russian status or final answer","actions":[{"op":"click","target_label":"exact visible control"}],"done":false}'
+        self.assertIsNone(no_api_browser._decode_json_object(schema, require_done=True))
+
+    def test_response_parser_accepts_new_done_object(self):
+        output = '{"reply":"Готово","actions":[],"done":true}'
+        parsed = no_api_browser._decode_json_object(output, require_done=True)
+        self.assertEqual(parsed["reply"], "Готово")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,7 +141,7 @@ Previous action result:
 """
 
 
-def _decode_json_object(text: str) -> dict[str, Any] | None:
+def _decode_json_object(text: str, *, require_done: bool = False) -> dict[str, Any] | None:
     decoder = json.JSONDecoder()
     found: dict[str, Any] | None = None
     for i, char in enumerate(text):
@@ -151,16 +151,37 @@ def _decode_json_object(text: str) -> dict[str, Any] | None:
             obj, _ = decoder.raw_decode(text[i:])
         except ValueError:
             continue
-        if (isinstance(obj, dict) and ("actions" in obj or "reply" in obj)
-                and isinstance(obj.get("done"), bool)):
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("reply") == "short Russian status or final answer":
+            continue
+        if require_done and not isinstance(obj.get("done"), bool):
+            continue
+        if ("actions" in obj or "reply" in obj or "visible_controls" in obj or "screen_text_now" in obj):
             found = obj
     return found
 
 
 def _observation(text: str) -> dict[str, Any]:
-    value = _decode_json_object(text)
-    if value and ("visible_controls" in value or "screen_text_now" in value):
+    # slip_observe returns one outer JSON object. Parse it as a whole first so braces
+    # inside screen_text_now (including JSON shown on the page) cannot override it.
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        value = None
+    if isinstance(value, dict) and ("visible_controls" in value or "screen_text_now" in value):
         return value
+
+    decoder = json.JSONDecoder()
+    for i, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            candidate, _ = decoder.raw_decode(text[i:])
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and ("visible_controls" in candidate or "screen_text_now" in candidate):
+            return candidate
     return {}
 
 
@@ -333,14 +354,15 @@ async def _send_to_playground(slip: Any, composer: str, message: str) -> str:
 async def _wait_answer(slip: Any, before: str, timeout_s: float,
                        status: Callable[[str, str], None], site: str) -> tuple[dict[str, Any] | None, str]:
     deadline = time.monotonic() + timeout_s
+    started = time.monotonic()
     last_screen = ""
     stable = 0
-    old_parsed = _decode_json_object(before)
+    old_parsed = _decode_json_object(before, require_done=True)
     old_signature = json.dumps(old_parsed, ensure_ascii=False, sort_keys=True) if old_parsed else ""
     while time.monotonic() < deadline:
         obs = await _observe(slip)
         screen = _screen_text(obs)
-        parsed = _decode_json_object(screen)
+        parsed = _decode_json_object(screen, require_done=True)
         if parsed and ("reply" in parsed or "actions" in parsed):
             signature = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
             if signature == old_signature:
@@ -355,7 +377,7 @@ async def _wait_answer(slip: Any, before: str, timeout_s: float,
             signature = screen[-2200:]
             stable = stable + 1 if signature == last_screen else 0
             last_screen = signature
-            if stable >= 2:
+            if stable >= 3 and time.monotonic() - started >= 15.0:
                 return None, screen
         status("working", f"{site} генерирует ответ…")
         await asyncio.sleep(2.0)
