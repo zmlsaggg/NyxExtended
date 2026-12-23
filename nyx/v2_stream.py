@@ -8747,7 +8747,9 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 last = load_window_memory(root)
                 prev = str((last or {}).get("brain") or "")
                 prev = "Haiku" if prev == "haiku" else prev
-                if prev in _brains.config()["drivers"]:
+                if prev in _brains.config()["drivers"] and (
+                    prev != _brains.BROWSER or _brains.no_api_enabled()
+                ):
                     brain = prev
             if brain == _brains.LIVE1 and not args.model:
                 # Bar setting "Gemini Live 1 (preview)": the new model, opt-in (5 RPM, small quota).
@@ -9015,6 +9017,20 @@ def main() -> int:
     ap.add_argument("--repeat", action="store_true", help="repeat a completed typed task in a fresh sequential run")
     ap.add_argument("--repeat-child", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.voice or args.voice_script:
+        # Browser playgrounds are text chat pages, not real-time speech-to-speech transports.
+        # Fail clearly instead of raising a misleading missing-key exception during connect.
+        try:
+            import brains as _brains
+            if _brains.no_api_enabled():
+                message = ("No API · Browser mode currently supports typed tasks. "
+                           "Real-time voice needs an API key; set No API mode to Off or add a key.")
+                if args.status_stdout:
+                    print("@@status " + json.dumps({"state": "stopped", "caption": message}), flush=True)
+                print(json.dumps({"status": "error", "answer": message, "brain": "Browser playground"}), flush=True)
+                return 0
+        except Exception:
+            pass
     try:
         return asyncio.run(_run_cli(args))
     except BaseException as exc:

@@ -250,9 +250,11 @@ def split_result(res: Any) -> tuple[str, list[str]]:
 
 def mcp_params(confirm: str) -> Any:
     from mcp import StdioServerParameters
+    # The MCP server calls this mode "ask"; the bar exposes the same policy as "countdown".
+    confirm_mode = "auto" if confirm == "auto" else "ask" if confirm in ("ask", "countdown") else "block"
     return StdioServerParameters(command=sys.executable, args=[str(ROOT / "nyx" / "slip_mcp.py")],
                                  env={**os.environ, "PYTHONIOENCODING": "utf-8",
-                                      "SLIP_MCP_CONFIRM": "auto" if confirm == "auto" else "block"})
+                                      "SLIP_MCP_CONFIRM": confirm_mode})
 
 
 class Slip:

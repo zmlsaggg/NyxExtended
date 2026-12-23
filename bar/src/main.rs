@@ -209,6 +209,8 @@ struct App {
     key_saved: [bool; 5],
     brain: String,
     voice_provider: String,                            // selected speech-to-speech provider
+    no_api_mode: String,                               // Auto / On / Off
+    no_api_site: String,                               // selected public playground
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
     orb_skin: String,
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
@@ -837,6 +839,14 @@ impl App {
         self.brain = get("brain");
         self.voice_provider = get("voice_provider");
         if self.voice_provider.is_empty() { self.voice_provider = "Gemini Live".to_string(); }
+        self.no_api_mode = match get("no_api_mode").to_lowercase().as_str() {
+            "on" => "On".to_string(), "off" => "Off".to_string(), _ => "Auto".to_string(),
+        };
+        self.no_api_site = match get("no_api_site").as_str() {
+            "Qwen" => "Qwen".to_string(),
+            "Google AI Mode" => "Google AI Mode".to_string(),
+            _ => "DeepSeek".to_string(),
+        };
         self.perms = perms_label(&get("permissions")).to_string();
         self.refresh_devices();
         self.refresh_key_status();
@@ -877,9 +887,11 @@ impl App {
             9 => (vec!["Off".to_string(), "On".to_string()], if self.multi_window { "On" } else { "Off" }.to_string()),
             10 => (vec!["Off".to_string(), "On".to_string()], if self.allow_user_clicks { "On" } else { "Off" }.to_string()),
             11 => (vec!["Off".to_string(), "On".to_string()], if self.wake_word { "On" } else { "Off" }.to_string()),
+            12 => (vec!["Auto".to_string(), "On".to_string(), "Off".to_string()], self.no_api_mode.clone()),
+            13 => (vec!["DeepSeek".to_string(), "Qwen".to_string(), "Google AI Mode".to_string()], self.no_api_site.clone()),
             _ => return,
         };
-        let mut all = if matches!(kind, 5 | 6 | 7 | 8 | 9 | 10 | 11) { Vec::new() } else { vec![String::new()] };
+        let mut all = if matches!(kind, 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13) { Vec::new() } else { vec![String::new()] };
         all.extend(list);
         let i = all.iter().position(|x| *x == cur).unwrap_or(0);
         let n = all.len();
@@ -900,6 +912,8 @@ impl App {
                 9 => self.multi_window = name == "On",
                 10 => self.allow_user_clicks = name == "On",
                 11 => self.wake_word = name == "On",
+                12 => self.no_api_mode = name,
+                13 => self.no_api_site = name,
                 _ => return,
             }
             let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
@@ -911,13 +925,15 @@ impl App {
             v["orb_skin"] = st.5.clone().into();
             v["brain"] = self.brain.clone().into();
             v["voice_provider"] = self.voice_provider.clone().into();
+            v["no_api_mode"] = self.no_api_mode.to_lowercase().into();
+            v["no_api_site"] = self.no_api_site.clone().into();
             v["permissions"] = (match self.perms.as_str() { "Never" => "never", "Go ahead" => "auto", "Bypass" => "bypass", _ => "ask" }).into();
             let _ = std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default());
         } else {
             return;
         }
         self.persist_widget_settings();
-        if matches!(kind, 8 | 10 | 11) {
+        if matches!(kind, 8 | 10 | 11 | 12 | 13) {
             self.drop_warm();
             self.prewarm(self.target);
         }
@@ -1389,6 +1405,8 @@ impl App {
                 (9u8, "Multi-task windows", if self.multi_window { "On" } else { "Off" }.into(), false),
                 (10u8, "Allow manual mouse", if self.allow_user_clicks { "On" } else { "Off" }.into(), false),
                 (11u8, "Wake name mode", if self.wake_word { "On" } else { "Off" }.into(), false),
+                (12u8, "No API mode", self.no_api_mode.clone(), false),
+                (13u8, "Playground", self.no_api_site.clone(), false),
             ];
             for (ki, (label, _, _)) in KEY_SLOTS.iter().enumerate() {
                 let status = if editing_key_now == Some(ki) {
@@ -1758,7 +1776,7 @@ impl App {
                     }
                 }
                 let foot = if scroll_now == 0 {
-                    "Scroll down for Orb skin & API keys (BYOK)  \u{00B7}  Esc to close"
+                    "Scroll down for No API & API keys  \u{00B7}  Esc to close"
                 } else {
                     "Scroll up for devices & Brain  \u{00B7}  Click a key to set/clear  \u{00B7}  Esc to close"
                 };
@@ -2194,6 +2212,16 @@ fn main() -> windows::core::Result<()> {
                 .and_then(|v| v.get("voice_provider").and_then(|x| x.as_str()).map(str::to_string))
                 .filter(|s| ["Gemini Live", "OpenAI Realtime", "Grok Voice"].contains(&s.as_str()))
                 .unwrap_or_else(|| "Gemini Live".to_string()),
+            no_api_mode: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("no_api_mode").and_then(|x| x.as_str()).map(str::to_string))
+                .map(|s| match s.to_lowercase().as_str() { "on" => "On".to_string(), "off" => "Off".to_string(), _ => "Auto".to_string() })
+                .unwrap_or_else(|| "Auto".to_string()),
+            no_api_site: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("no_api_site").and_then(|x| x.as_str()).map(str::to_string))
+                .filter(|s| ["DeepSeek", "Qwen", "Google AI Mode"].contains(&s.as_str()))
+                .unwrap_or_else(|| "DeepSeek".to_string()),
             perms: String::new(),
             orb_skin: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())

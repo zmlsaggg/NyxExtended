@@ -422,39 +422,60 @@ class NyxOverlayService : Service() {
         releaseKeyboardFocus()
         hideReplyAction()
 
-        if (NyxSecretStore.load(this).isNullOrBlank()) {
+        val useNoApi = BrowserPlaygroundClient.isEnabled(this)
+        if (!useNoApi && NyxSecretStore.load(this).isNullOrBlank()) {
             orb.setMode(NyxOrbView.Mode.STOPPED)
             setStatus("Нужен API-ключ")
-            appendReply("\n\nНе получилось отправить запрос: для обращения к AI нужен API-ключ выбранного провайдера.")
+            appendReply("\n\nNo API отключён, а API-ключ не сохранён. Добавь ключ в настройках или включи режим Auto.")
             showReplyAction("Добавить API-ключ") { openApiSettings() }
             finishRun(error = true)
             return
         }
 
-        // Accessibility is optional. Nyx can still chat without it; device actions are
-        // offered only after the user enables the Android accessibility bridge.
+        // Accessibility is optional for API chat. Browser-backed computer control uses it
+        // to fill the public playground composer and read the answer from the visible page.
         val bridgeAtStart = NyxAccessibilityService.instance
+        // Capture the user's current app before launching the playground browser.
+        val screenAtStart = bridgeAtStart?.readVisibleScreen()
+            ?: "Android Accessibility service is not enabled. The assistant can still answer simple requests."
         cancelled.set(false)
         active = true
         updateControls()
         orb.setMode(NyxOrbView.Mode.WORKING)
-        setStatus("Working…")
+        setStatus(if (useNoApi) "No API · открываю браузер…" else "Working…")
         appendReply("Ты · " + command + "\nNyx · анализирует запрос…")
+        val browserReturnPackage = if (useNoApi) {
+            try {
+                BrowserPlaygroundClient.openForRequest(this, bridgeAtStart)
+            } catch (error: Exception) {
+                appendReply("\n\nОшибка · " + (error.message ?: "Не удалось открыть playground"))
+                finishRun(error = true)
+                return
+            }
+        } else null
 
         worker.submit {
             try {
                 val accessibilityAvailable = bridgeAtStart != null
-                val screen = bridgeAtStart?.readVisibleScreen()
-                    ?: "Android Accessibility service is not enabled. The assistant can chat, but cannot inspect or operate the phone yet."
-                val answer = AndroidAgentClient.ask(this, command, screen, accessibilityAvailable)
+                val answer = if (useNoApi) {
+                    BrowserPlaygroundClient.ask(
+                        this, command, screenAtStart, accessibilityAvailable,
+                        status = { message -> ui.post { if (!cancelled.get()) setStatus(message) } },
+                        browserAlreadyOpened = true,
+                        returnPackageOverride = browserReturnPackage
+                    )
+                } else {
+                    AndroidAgentClient.ask(this, command, screenAtStart, accessibilityAvailable)
+                }
                 ui.post {
+                    if (useNoApi && ::root.isInitialized) root.visibility = View.VISIBLE
                     if (cancelled.get()) return@post
                     appendReply("\n\n" + answer.reply)
 
                     val activeBridge = NyxAccessibilityService.instance
                     if (activeBridge == null) {
-                        if (answer.actions.isNotEmpty() || needsAccessibility(answer.reply, command)) {
-                            appendReply("\n\nЧтобы Nyx могла читать экран и нажимать элементы, включи для неё управление Android в настройках специальных возможностей. Разрешение необязательно для обычного диалога.")
+                        if (useNoApi || answer.actions.isNotEmpty() || needsAccessibility(answer.reply, command)) {
+                            appendReply("\n\nЧтобы Nyx сама отправляла запросы и читала ответы в браузере, включи для неё управление Android в настройках специальных возможностей. Без него запрос копируется для ручной вставки.")
                             showReplyAction("Настроить управление Android") { openAccessibilitySettings() }
                         }
                         finishRun(error = answer.actions.isNotEmpty())
@@ -466,6 +487,7 @@ class NyxOverlayService : Service() {
                 }
             } catch (error: Exception) {
                 ui.post {
+                    if (useNoApi && ::root.isInitialized) root.visibility = View.VISIBLE
                     if (!cancelled.get()) {
                         val message = error.message ?: error.javaClass.simpleName
                         if (message.contains("API key", ignoreCase = true) ||
@@ -476,12 +498,17 @@ class NyxOverlayService : Service() {
                             showReplyAction("Добавить API-ключ") { openApiSettings() }
                         } else {
                             appendReply("\n\nОшибка · " + message)
+                            if (useNoApi && message.contains("Accessibility", ignoreCase = true)) {
+                                showReplyAction("Включить управление браузером") { openAccessibilitySettings() }
+                            }
                         }
                         finishRun(error = true)
                     }
                 }
             }
         }
+        // Keep the floating card from covering the playground input and Send control.
+        if (useNoApi && ::root.isInitialized) root.visibility = View.GONE
     }
 
     private fun needsAccessibility(reply: String, request: String): Boolean {
@@ -756,16 +783,20 @@ class NyxOverlayService : Service() {
             isFocusable = true
         }
 
-    private fun slatePill() = GradientDrawable().apply {
-        setColor(Color.rgb(21, 21, 24))
+    private fun slatePill() = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(Color.argb(236, 39, 53, 76), Color.argb(226, 18, 27, 44))
+    ).apply {
         cornerRadius = dp(30).toFloat()
-        setStroke(dp(1), Color.rgb(42, 42, 47))
+        setStroke(dp(1), Color.argb(82, 224, 240, 255))
     }
 
-    private fun slateCard() = GradientDrawable().apply {
-        setColor(Color.rgb(21, 21, 24))
-        cornerRadius = dp(18).toFloat()
-        setStroke(dp(1), Color.rgb(42, 42, 47))
+    private fun slateCard() = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(Color.argb(230, 34, 49, 70), Color.argb(218, 16, 25, 42))
+    ).apply {
+        cornerRadius = dp(22).toFloat()
+        setStroke(dp(1), Color.argb(76, 222, 239, 255))
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
