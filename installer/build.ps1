@@ -48,7 +48,7 @@ Copy-Item (Join-Path $PSScriptRoot "nyx.ico") $stage
 & $python -m compileall -q -j 0 (Join-Path $stage "nyx") | Out-Null
 
 Write-Host "== check"
-& $python -c "import sys; sys.path.insert(0, r'$stage\nyx'); import v2_stream, voice, slip_mcp, brains, realtime_provider, model_policy; import cv2, numpy, win32gui, winrt.windows.media.ocr, google.genai, mcp, livekit; print('imports ok')"
+& $python -c "import sys; sys.path.insert(0, r'$stage\nyx'); import v2_stream, voice, slip_mcp, brains, realtime_provider, model_policy, no_api_browser; import cv2, numpy, win32gui, winrt.windows.media.ocr, google.genai, mcp, livekit; print('imports ok')"
 if ($LASTEXITCODE) { throw "the bundled Python can't import Nyx" }
 # Separate processes: soundcard sets a COM mode that makes comtypes/pycaw refuse to import afterwards.
 & $python -c "import pycaw.pycaw, psutil, comtypes; print('audio imports ok')"
