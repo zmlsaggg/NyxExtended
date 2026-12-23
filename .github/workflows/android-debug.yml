@@ -12,6 +12,10 @@ on:
       - "android/**"
       - ".github/workflows/android-debug.yml"
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Windows build and tagged releases"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -24,6 +28,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -95,3 +101,15 @@ jobs:
               --prerelease \
               --target "$GITHUB_SHA"
           fi
+
+      - name: Publish APK to the matching Windows release
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v0.0.${{ github.event.workflow_run.run_number }}
+          APK_PATH: android/app/build/outputs/apk/debug/app-debug.apk
+          APK_ASSET: Nyx-Android-${{ github.event.workflow_run.run_number }}-arm64.apk
+        run: |
+          set -euo pipefail
+          cp "$APK_PATH" "$APK_ASSET"
+          gh release upload "$RELEASE_TAG" "$APK_ASSET" --clobber
