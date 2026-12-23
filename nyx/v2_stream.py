@@ -6217,13 +6217,15 @@ class StreamAgent:
             self.desk.hold_focus()
         try:
             return await self._run_segments(actions, sig, desc, text_before, before_frame, approved,
-                                            typed_in_bar=typed_in_bar)
+                                            typed_in_bar=typed_in_bar,
+                                            canvas_steps_deferred=canvas_steps_deferred)
         finally:
             if hasattr(self.desk, "release_focus"):
                 self.desk.release_focus()
 
     async def _run_segments(self, actions, sig, desc, text_before, before_frame,
-                            approved, *, typed_in_bar: bool = False) -> tuple[dict[str, Any], str]:
+                            approved, *, typed_in_bar: bool = False,
+                            canvas_steps_deferred: int = 0) -> tuple[dict[str, Any], str]:
         actions = list(actions)
         results: list[Any] = []
         planned = len(actions)
