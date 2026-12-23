@@ -75,18 +75,30 @@ Only work in the attached window (or the one slip_open gave you). Use only the n
 Do not ask the user anything; do your best and finish."""
 
 
+BROWSER = "Browser playground"
+
+
 def config() -> dict[str, Any]:
     if not CONFIG.exists():
         try:
             CONFIG.write_text(json.dumps(DEFAULT, indent=2), encoding="utf-8")
         except OSError:
             pass
-        return DEFAULT
-    try:
-        cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-        return {"drivers": cfg.get("drivers") or {}, "planners": cfg.get("planners") or {}}
-    except (OSError, ValueError):
-        return DEFAULT
+        cfg = DEFAULT
+    else:
+        try:
+            cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = DEFAULT
+    drivers = dict(cfg.get("drivers") or {})
+    # Built in: it uses the public playground UI in the user's browser, not an API key.
+    drivers.setdefault(BROWSER, {"prefix": "browser", "builtin": "browser-playground"})
+    return {"drivers": drivers, "planners": cfg.get("planners") or {}}
+
+
+def no_api_enabled() -> bool:
+    from no_api_browser import no_api_enabled as resolve
+    return resolve()
 
 
 def _has_api_key(env_name: str) -> bool:
@@ -99,6 +111,8 @@ def _has_api_key(env_name: str) -> bool:
 
 def _driver_available(spec: dict[str, Any]) -> bool:
     """Only show a brain in /settings if its API key or backing CLI is actually present."""
+    if spec.get("builtin") == "browser-playground":
+        return True
     cmd = [str(x) for x in (spec.get("cmd") or [])]
     if not cmd:
         return False
@@ -127,7 +141,8 @@ def _planner_available(spec: dict[str, Any]) -> bool:
 def options() -> list[str]:
     """Every available choice for the Brain setting, in order. Only includes brains whose keys/CLIs exist."""
     cfg = config()
-    avail_drivers = [n for n, s in cfg["drivers"].items() if _driver_available(s)]
+    avail_drivers = [n for n, s in cfg["drivers"].items()
+                     if n != BROWSER and _driver_available(s)]
     avail_planners = [n for n, s in cfg["planners"].items() if _planner_available(s)]
     return ([LIVE, LIVE1] + avail_drivers
             + [f"Live + {p} planner" for p in avail_planners])
@@ -163,6 +178,10 @@ def pick(goal: str, use_settings: bool = True) -> tuple[str, str]:
             return prefixes[word], m.group(2).strip()
     if not use_settings:
         return LIVE, goal
+    # Auto enables the browser playground only when every supported API credential is absent.
+    # A user can force it On/Off in settings; explicitly typed prefixes above still take priority.
+    if no_api_enabled():
+        return BROWSER, goal
     choice = saved_choice()
     if choice.lower() == "haiku" and "Haiku" in drivers:        # older settings files
         choice = "Haiku"
@@ -215,6 +234,10 @@ def run_driver(name: str, goal: str, window: int, *, confirm: str = "block",
                context: str = "", sandbox: str = "") -> dict[str, Any]:
     """A coding-agent CLI drives the window through Nyx's MCP tools; no Gemini Live."""
     spec = config()["drivers"][name]
+    if spec.get("builtin") == "browser-playground":
+        from no_api_browser import run as run_browser
+        return run_browser(goal, window, confirm=confirm, status=status,
+                           timeout_s=timeout_s, context=context, sandbox=sandbox)
     prompt = PROMPT.format(goal=goal, window=window) + (("\n" + context.strip()) if context else "")
     if sandbox:
         prompt += (f'\nThis is a File Explorer task: pass sandbox="{sandbox}" to slip_attach. Every file and '
