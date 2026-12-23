@@ -1146,3 +1146,77 @@ class VoiceSessionTimeoutTests(unittest.TestCase):
     def test_typed_requests_keep_the_regular_timeout(self):
         args = types.SimpleNamespace(timeout=60, voice_timeout=24 * 60 * 60)
         self.assertEqual(v2_stream._effective_session_timeout(args, False), 60)
+
+
+class TargetedArtAndContextTests(unittest.TestCase):
+    def test_upstream_repeat_ceiling_is_restored(self):
+        self.assertEqual(v2_stream.MAX_REPEATS, 6)
+
+    def test_canvas_legacy_batches_stop_after_one_stroke(self):
+        from v2_live_adapter import ActionSpec as A
+        actions = [
+            A(op="key", keys="p"),
+            A(op="drag", point=(100, 100), end_point=(220, 180)),
+            A(op="drag", point=(240, 100), end_point=(360, 180)),
+            A(op="type", text="label"),
+        ]
+        kept, deferred = v2_stream.limit_canvas_batch(actions, None)
+        self.assertEqual(kept, tuple(actions[:2]))
+        self.assertEqual(deferred, 2)
+
+    def test_non_canvas_actions_keep_the_existing_batch(self):
+        from v2_live_adapter import ActionSpec as A
+        actions = [A(op="click", target_label="Btn:Open"),
+                   A(op="drag", point=(100, 100), end_point=(200, 200))]
+        kept, deferred = v2_stream.limit_canvas_batch(actions, None)
+        self.assertEqual(kept, tuple(actions))
+        self.assertEqual(deferred, 0)
+
+    def test_canvas_detector_recognizes_native_paint_apps(self):
+        self.assertTrue(v2_stream.looks_like_canvas("Untitled - Microsoft Paint"))
+        self.assertTrue(v2_stream.looks_like_canvas("drawing.paint.net - Chrome"))
+        self.assertFalse(v2_stream.looks_like_canvas("Spotify - Google Chrome"))
+
+    def test_canvas_ledger_keeps_freehand_tool_selected(self):
+        from types import SimpleNamespace as NS
+        from v2_live_adapter import ActionSpec as A
+        ledger = v2_stream.CanvasLedger()
+        ledger.record([A(op="key", keys="p"),
+                       A(op="drag", point=(100, 100), end_point=(180, 160))],
+                      [NS(status="advanced"), NS(status="advanced")], (0, 0, 1000, 1000))
+        self.assertEqual(ledger.tool, "draw")
+
+    def test_task_memory_repeats_goal_progress_and_canvas(self):
+        memory = v2_stream.task_memory_snapshot(
+            "Draw a face and write abakan neamogus",
+            ["draw_path: face outline"],
+            [{"part": "write the text", "state": "todo", "evidence": ""}],
+            ["draw (100,100)-(300,400)"],
+            "keep the face",
+        )
+        self.assertIn("Current user request: Draw a face", memory)
+        self.assertIn("draw_path: face outline", memory)
+        self.assertIn("write the text [todo]", memory)
+        self.assertIn("Verified canvas contents", memory)
+        self.assertIn("keep the face", memory)
+        self.assertGreaterEqual(memory.count("\n"), 3)
+
+    def test_live_config_registers_optional_drawing_tools(self):
+        names = [item["name"] for item in v2_stream.stream_live_config("draw a sketch")[
+            "tools"][0]["function_declarations"]]
+        self.assertIn("draw_path", names)
+        self.assertIn("draw_text", names)
+
+    def test_stroke_font_writes_text_left_to_right(self):
+        from stroke_font import layout_text
+        strokes = layout_text("abakan neamogus", 120, 400, 36)
+        points = [point for stroke in strokes for point in stroke]
+        self.assertGreaterEqual(len(strokes), 10)
+        self.assertTrue(all(120 <= x <= 1000 and 400 <= y <= 1000 for x, y in points))
+        self.assertLess(min(x for x, _ in points), max(x for x, _ in points))
+        self.assertLess(max(y for _, y in points) - min(y for _, y in points), 80)
+
+    def test_stroke_font_refuses_unsupported_cyrillic(self):
+        from stroke_font import layout_text
+        with self.assertRaises(ValueError):
+            layout_text("привет", 100, 100, 36)
