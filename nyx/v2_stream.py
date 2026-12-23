@@ -19,6 +19,7 @@ from pathlib import Path
 import argparse
 import asyncio
 import dataclasses
+import math
 import re
 import types
 import io
@@ -35,7 +36,7 @@ from os_events import OsEvents, Stamp, list_monitors
 from v2_agent import (ClosedLoopAgent, agent_live_config, display_root, sandbox_guard,
                       _describe, _parse_rect, action_signature, wait_for_model)
 from v2_contract import Observation
-from live_perception import FramePayload
+from live_perception import FramePayload, map_atlas_point_to_screen, map_image_point_to_screen
 from v2_live_adapter import (ActionSpec, extract_sdk_tokens, format_uia_control_list,
                              normalize_step, parse_tool_call_to_actions)
 from v2_runtime import DisplayDesk, primary_bounds
@@ -49,7 +50,14 @@ SETTLE_BETWEEN_VIEW_MS = 900     # after Enter / opening something: a menu or di
 SETTLE_CEILING_MS = 350          # Chrome repaints constantly: the wait hit its full limit on every click
 IDLE_NUDGE_S = 6.0
 VOICE_NUDGE_S = 4.0
-MAX_REPEATS = 6                       # identical acts in a row, each with a visible effect
+MAX_REPEATS = 6                       # match upstream's tolerance for legitimate repeated moves; successful click batches are guarded separately
+
+
+def _is_replayed_click_batch(actions: Sequence[Any], signature: Any, previous_signature: Any,
+                            previous_changed: bool) -> bool:
+    """A successful click batch must be re-planned against the new screen, never blindly replayed."""
+    return bool(actions and signature == previous_signature and previous_changed
+                and all(getattr(action, "op", "") in ("click", "double", "right") for action in actions))
 
 STREAM_INSTRUCTION = (
     "Games that capture the mouse (first-person view): aim with look at x,y (what you want "
@@ -93,7 +101,12 @@ STREAM_INSTRUCTION = (
     "to drop a file onto a folder). To move several files at once, Ctrl+click them and drag one onto the folder. "
     "Set commit_barrier=true ONLY for actions that leave the computer or destroy "
     "data: send, submit, post, pay, delete. Creating, renaming, moving or opening files and "
-    "folders is NOT consequential. Call done as soon as the goal is visible on screen."
+    "folders is NOT consequential. "
+    "On a drawing canvas, use draw_path for a continuous curved/freehand stroke and draw_text for horizontal printed labels; "
+    "do not build one curve or word from many guessed drag calls. Draw one manual shape/stroke at a time and inspect the fresh frame "
+    "before choosing the next one. Select Pencil/Brush/Freehand with act before calling either drawing tool. "
+    "These canvas tools are optional additions: keep using act for ordinary desktop work. "
+    "Call done as soon as the goal is visible on screen."
 )
 if os.environ.get("SLIP_COPY_EXACT", "1") != "0":
     # 12-17 resume-apply: "BSc Mathematics" was typed as "Bachelor of Science"; price-compare
@@ -157,6 +170,35 @@ if os.environ.get("SLIP_SELF_PROGRESS", "1") != "0":
                        "latest frame shows of exactly that thing right now, e.g. goal 'tile of 64' -> "
                        "'level 3', 'score 120', '3 of 5 found' (the thing the goal counts, not some other counter). "
                        "Omit for other requests."}
+
+
+DRAW_PATH_TOOL: dict[str, Any] = {
+    "name": "draw_path",
+    "description": (
+        "Draw ONE continuous freehand/curved stroke on the current drawing canvas through normalized [x,y] "
+        "points from the latest screenshot. Use 2-128 points for a curve or outline; the mouse/pen stays down "
+        "through the path. Do not use for ordinary UI clicks or file dragging. The runtime verifies the stroke "
+        "and returns a fresh frame before you choose the next stroke."
+    ),
+    "parameters": {"type": "OBJECT", "required": ["points"], "properties": {
+        "points": {"type": "ARRAY", "items": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+                   "description": "2-128 [x,y] pairs in 0..1000 screenshot coordinates, in drawing order."}}},
+}
+
+DRAW_TEXT_TOOL: dict[str, Any] = {
+    "name": "draw_text",
+    "description": (
+        "Write short printed text horizontally on the current drawing canvas. The runtime lays out supported "
+        "Latin letters A-Z, digits, spaces and - . ! ? left-to-right with fixed spacing, then draws the vector "
+        "strokes. Use x,y for the top-left start and height in 0..1000 screenshot units (default 36). "
+        "For unsupported scripts, use the normal text tool in the app instead."
+    ),
+    "parameters": {"type": "OBJECT", "required": ["text", "x", "y"], "properties": {
+        "text": {"type": "STRING", "description": "The exact text to draw."},
+        "x": {"type": "INTEGER", "description": "Top-left X in 0..1000 screenshot coordinates."},
+        "y": {"type": "INTEGER", "description": "Top-left Y in 0..1000 screenshot coordinates."},
+        "height": {"type": "INTEGER", "description": "Glyph height, 12-120 screenshot units; default 36."}}},
+}
 
 
 OPEN_APP_TOOL: dict[str, Any] = {
@@ -674,6 +716,93 @@ def _high_frames() -> bool:
     return os.environ.get("SLIP_FRAME_RES", "high").strip().lower() != "medium"
 
 
+_WAKE_PREFIX = re.compile(
+    r"^\s*(?:hey\s+)?(nyx|nix|нюкс|никс|cortana|кортана|alice|алиса)\b[\s,!.:;—-]*(.*)$",
+    flags=re.IGNORECASE,
+)
+
+
+def _strip_wake_name(text: str) -> tuple[bool, str]:
+    match = _WAKE_PREFIX.match((text or "").strip())
+    return (True, match.group(2).strip()) if match else (False, text)
+
+
+def _repeat_child_argv(argv: Sequence[str], goal: str) -> list[str]:
+    """Build one non-recursive child invocation for the repeat supervisor."""
+    value_flags = {
+        "--display", "--window", "--hwnd", "--expect-text", "--sandbox", "--max-steps",
+        "--timeout", "--voice-timeout", "--model", "--confirm", "--allow-apps",
+    }
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = str(argv[i])
+        if arg in ("--repeat", "--repeat-child", "--goal-stdin"):
+            i += 1
+            continue
+        if arg in value_flags:
+            out.append(arg)
+            if i + 1 < len(argv):
+                out.append(str(argv[i + 1]))
+                i += 2
+            else:
+                i += 1
+            continue
+        if not arg.startswith("-") and arg == goal:
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    out.extend(["--repeat-child", goal])
+    return out
+
+
+async def _run_repeat_supervisor(args: argparse.Namespace) -> int:
+    """Run one complete Nyx process at a time; only a verified success starts another."""
+    import sys
+    goal = str(args.goal or "").strip()
+    if not goal:
+        return 0
+    child_args = _repeat_child_argv(sys.argv[1:], goal)
+    cycle = 0
+    while True:
+        cycle += 1
+        print("@@status " + json.dumps({"state": "working", "caption": f"Repeat cycle {cycle}"}),
+              flush=True)
+        spawn_options = {
+            "stdin": asyncio.subprocess.DEVNULL,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            spawn_options["creationflags"] = 0x08000000
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, str(Path(__file__).resolve()), *child_args, **spawn_options,
+        )
+        final_payload: dict[str, Any] | None = None
+        assert proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace")
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            candidate = line.strip()
+            if candidate.startswith("{"):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict) and "status" in parsed:
+                        final_payload = parsed
+                except (ValueError, TypeError):
+                    pass
+        code = await proc.wait()
+        if code != 0 or (final_payload or {}).get("status") != "done":
+            return int(code or 0)
+        # The previous agent process has exited before the next one is created.
+        await asyncio.sleep(0.45)
+
+
 def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_MEDIUM",
                        voice: bool = False) -> dict[str, Any]:
     """The per-turn config is wrong for streaming, measured live:
@@ -711,6 +840,8 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     import diagram_paste
     if diagram_paste.enabled():
         cfg["tools"][0]["function_declarations"].append(diagram_paste.TOOL)
+    if os.environ.get("SLIP_DRAW_TOOLS", "1") != "0":
+        cfg["tools"][0]["function_declarations"] += [DRAW_PATH_TOOL, DRAW_TEXT_TOOL]
     extra = ("\n" + fovea.INSTRUCTION) if fovea.enabled() else ""
     if os.environ.get("SLIP_DATE", "1") != "0":
         # 12-17 resume-apply: "2020 - present" became 0-1, 2-3 or 4-6 years; the model did not
@@ -722,6 +853,12 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     if voice:
         cfg["system_instruction"] = f"{STREAM_INSTRUCTION}{extra}\n{VOICE_INSTRUCTION}" + (
             f"\nFIRST TASK: {goal}" if goal else "")
+        if os.environ.get("SLIP_WAKE_WORD", "0") == "1":
+            cfg["system_instruction"] += (
+                "\nWAKE-NAME MODE: Do not speak, act, or begin a task while waiting. "
+                "Only activate when the user's first spoken words include Nyx, Nix, Cortana, or Alice. "
+                "After a task ends, require the wake name again. Never infer that unrelated speech is a command."
+            )
         cfg["input_audio_transcription"] = {}
         cfg["output_audio_transcription"] = {}
         # End the user's turn after a short pause so acting starts sooner (default waits longer).
@@ -1153,13 +1290,23 @@ def prefer_artist_play_target(target_label: str, candidates: Sequence[Any], goal
     return names[0] if len(names) == 1 else None
 
 
-_CANVAS_HINT = re.compile(r"excalidraw|drawing canvas|canvas actions|draw\.io|diagrams\.net|tldraw|whiteboard|figma|canva", re.I)
+_CANVAS_HINT = re.compile(
+    r"excalidraw|drawing canvas|canvas actions|draw\.io|diagrams\.net|tldraw|whiteboard|figma|canva|"
+    r"microsoft paint|paint(?: 3d)?|paint\.net|kleki|sketchpad|sketchbook|krita|gimp|photopea|ibis paint|mural|miro",
+    re.I,
+)
 
 
 def looks_like_canvas(title: str = "", listing: str = "", text: Sequence[str] = ()) -> bool:
-    """True when the screen is a drawing canvas (Excalidraw etc.), not just any app with text."""
+    """True when the target is a known drawing surface, not just an app containing the word 'draw'."""
     blob = " ".join([title or "", listing or "", " ".join(str(t) for t in (text or ()))])
-    return bool(_CANVAS_HINT.search(blob))
+    if _CANVAS_HINT.search(blob):
+        return True
+    # Some web whiteboards have generic tab titles but expose a drawing toolbar and a canvas/document.
+    has_surface = bool(re.search(r"\b(?:canvas|artboard|whiteboard|drawing area)\b", blob, re.I))
+    tool_count = sum(bool(re.search(rf"\b{word}\b", listing or "", re.I))
+                     for word in ("pencil", "brush", "eraser", "freehand", "rectangle", "ellipse", "line"))
+    return has_surface and tool_count >= 2
 
 
 _BAR_KEYS = ("ctrl+l", "alt+d", "f6", "ctrl+k", "ctrl+e")
@@ -1411,6 +1558,46 @@ def memory_line(item: dict[str, Any], goal: str = "") -> str:
 
 
 
+def task_memory_snapshot(goal: str, done_steps: Sequence[str] = (),
+                         checklist: Sequence[dict[str, Any]] = (),
+                         drawn_so_far: Sequence[str] = (), user_added: str = "") -> str:
+    """Compact authoritative task state re-attached to each Live tool result.
+
+    This does not replace Gemini's conversation. It keeps the original request,
+    completed runtime actions and canvas ledger visible after a long Live context
+    has been compressed.
+    """
+    goal_text = " ".join(str(goal or "").split())
+    if not goal_text and not done_steps and not checklist and not drawn_so_far and not user_added:
+        return ""
+    if len(goal_text) > 900:
+        goal_text = goal_text[:700] + " … " + goal_text[-160:]
+    lines = ["PERSISTENT TASK MEMORY (latest runtime state; continue, do not restart):"]
+    if goal_text:
+        lines.append("Current user request: " + goal_text)
+    if user_added:
+        lines.append("User added while working: " + " ".join(str(user_added).split())[:300])
+    completed = [" ".join(str(step).split()) for step in (done_steps or [])[-8:] if str(step).strip()]
+    if completed:
+        lines.append("Recently verified completed actions: " + "; ".join(completed)[-650:])
+    pending = []
+    for item in (checklist or [])[:10]:
+        if not isinstance(item, dict):
+            continue
+        part = " ".join(str(item.get("part") or "").split())
+        state = str(item.get("state") or "todo")
+        evidence = " ".join(str(item.get("evidence") or "").split())
+        if part:
+            pending.append(f"{part} [{state}]" + (f": {evidence[:90]}" if evidence else ""))
+    if pending:
+        lines.append("Checklist: " + "; ".join(pending)[:500])
+    drawn = [" ".join(str(x).split()) for x in (drawn_so_far or [])[-16:] if str(x).strip()]
+    if drawn:
+        lines.append("Verified canvas contents (keep them; do not redraw): " + "; ".join(drawn)[-650:])
+    lines.append("Use the newest screenshot in this turn as the source of truth. Continue only unfinished work.")
+    return "\n".join(lines)
+
+
 def caret_note(field: str | None) -> str:
     if field:
         return f"blinking in '{field}': typing goes there now, no click needed"
@@ -1419,8 +1606,8 @@ def caret_note(field: str | None) -> str:
 
 _TOOL_WORDS = {"rectangle": "rect", "rect": "rect", "ellipse": "ellipse", "circle": "ellipse", "oval": "ellipse",
                "diamond": "diamond", "arrow": "arrow", "line": "line", "text": "text", "selection": "select",
-               "select": "select", "draw": "draw", "pencil": "draw", "freedraw": "draw", "eraser": "eraser",
-               "hand": "hand"}
+               "select": "select", "draw": "draw", "pencil": "draw", "pen": "draw", "brush": "draw",
+               "marker": "draw", "freehand": "draw", "freedraw": "draw", "eraser": "eraser", "hand": "hand"}
 _TOOL_KEYS = {"r": "rect", "2": "rect", "o": "ellipse", "4": "ellipse", "d": "diamond", "3": "diamond",
               "a": "arrow", "5": "arrow", "l": "line", "6": "line", "t": "text", "8": "text",
               "v": "select", "1": "select", "p": "draw", "7": "draw", "e": "eraser", "0": "eraser", "h": "hand"}
@@ -1599,7 +1786,10 @@ class CanvasLedger:
                     mark = {"kind": self.tool, "box": box, "from": p, "to": q}
                     self.marks.append(mark)
                     last_shape = mark if self.tool in _SHAPES else None
-                self.tool = "select"                    # drawing apps drop back to selection
+                # Freehand pencil/brush tools commonly remain selected between strokes (Paint,
+                # Sketchpad). Only shape tools are treated as one-shot tools here.
+                if self.tool in _SHAPES:
+                    self.tool = "select"
             elif a.op in ("double", "click") and a.point is not None and self.tool in ("select", "text", None):
                 pending = to_frame_point(a.point, bounds)
             elif a.op == "key" and a.keys.lower() in ("enter", "return") and last_shape is not None:
@@ -1616,6 +1806,20 @@ class CanvasLedger:
                 elif pending:
                     self.marks.append({"kind": "text", "box": (*pending, *pending), "text": a.text[:60]})
                 pending = None
+
+    def record_freehand(self, paths: Sequence[Sequence[tuple[int, int]]], bounds: Any,
+                        label: str | None = None) -> None:
+        """Record verified freehand/text strokes in the same 0..1000 canvas ledger."""
+        points = [to_frame_point(point, bounds) for path in paths for point in path]
+        points = [point for point in points if point is not None]
+        if len(points) < 2:
+            return
+        xs, ys = zip(*points)
+        self.marks.append({"kind": "text" if label else "draw",
+                           "box": (min(xs), min(ys), max(xs), max(ys)),
+                           "from": points[0], "to": points[-1],
+                           **({"text": str(label)[:60]} if label else {})})
+        self.tool = "draw"
 
     def summary(self) -> list[str]:
         out = []
@@ -2410,6 +2614,22 @@ def drag_on_control(actions: Sequence[Any], tool: str | None) -> str | None:
 _DRAW_TOOLS = _SHAPES + ("arrow", "line", "draw")
 
 
+def limit_canvas_batch(actions: Sequence[Any], initial_tool: str | None) -> tuple[tuple[Any, ...], int]:
+    """On a known canvas, stop a legacy act batch after its first manual stroke.
+
+    This is a backstop for models that still send several drag steps at once. The
+    first stroke is executed and verified; the remaining steps are planned again
+    against the fresh frame returned to Live.
+    """
+    tool = initial_tool
+    for index, action in enumerate(actions or ()):
+        tool = _tool_of(action) or tool
+        if getattr(action, "op", "") == "drag" and tool in _DRAW_TOOLS:
+            remaining = max(0, len(actions) - index - 1)
+            return tuple(actions[:index + 1]), remaining
+    return tuple(actions or ()), 0
+
+
 def tool_before(actions: Sequence[Any], i: int, tool: str | None) -> str | None:
     """The drawing tool active when step i runs, from the tool before the act."""
     for a in actions[:i]:
@@ -2557,6 +2777,9 @@ class StreamAgent:
         self.bus = bus
         self.root = root
         self.log = log
+        self._wake_word_enabled = os.environ.get("SLIP_WAKE_WORD", "0") == "1"
+        self._wake_armed = False
+        self._wake_expires_at = 0.0
         # Reused for its step builder, UIA candidates, fences and executor only; its own
         # per-turn transport is never used here.
         self.agent = ClosedLoopAgent(session, desk, bus=bus, root_provider=lambda: self.root)
@@ -3473,6 +3696,22 @@ class StreamAgent:
                     self.log(f"[echo] ignored a transcript while audio was playing, with no mic speech: "
                              f"{heard.strip()!r}")
                     heard = ""
+        if getattr(self, "_wake_word_enabled", False) and heard and heard.strip():
+            now = time.monotonic()
+            if getattr(self, "_wake_armed", False) and now > getattr(self, "_wake_expires_at", 0.0):
+                self._wake_armed = False
+            if not self._wake_armed:
+                matched, remainder = _strip_wake_name(heard)
+                if not matched:
+                    self.log(f"[wake] ignored without wake name: {heard.strip()[:80]!r}")
+                    heard = ""
+                else:
+                    self._wake_armed = True
+                    self._wake_expires_at = now + 30.0
+                    heard = remainder
+                    self.log("[wake] activated by wake name")
+            else:
+                self._wake_expires_at = now + 30.0
         if heard and heard.strip():
             if self.heard and not self.heard[-1].endswith((".", "?", "!")) and time.perf_counter() - getattr(self, "_heard_at", 0) < 2.0:
                 self.heard[-1] += heard
@@ -4274,6 +4513,10 @@ class StreamAgent:
         open, re-arm on the current intent and keep listening."""
         if status in ("done", "unverified", "halted", "error"):
             self._task_live = False
+        if getattr(self, "_wake_word_enabled", False):
+            # One wake name authorizes one request only. Re-arm after every task boundary.
+            self._wake_armed = False
+            self._wake_expires_at = 0.0
         self._hold_since = None                      # a hold from the ending task must not linger
         self._focus_refusals = 0
         source = getattr(self.bus, "last_source", "")
@@ -4599,6 +4842,15 @@ class StreamAgent:
         if sent is None:
             sent = self._last_sent = {}
         result = dict(result)
+        if (os.environ.get("SLIP_TASK_MEMORY", "1") != "0"
+                and _get(call, "name", "") in ("act", "draw_path", "draw_text", "progress", "wait", "watch")):
+            memory = task_memory_snapshot(
+                getattr(self, "_task_words", "") or getattr(self, "goal", ""),
+                getattr(self, "done_steps", ()), getattr(self, "checklist", ()),
+                result.get("drawn_so_far", ()), result.get("user_added", ""),
+            )
+            if memory:
+                result["task_memory"] = memory
         act_actions = getattr(self, "_last_act_actions", ()) or ()
         self._last_act_actions = ()
         added = getattr(self, "_user_added", "")
@@ -4928,8 +5180,187 @@ class StreamAgent:
         except Exception:
             return False
 
+    async def draw_path(self, args: dict[str, Any]) -> dict[str, Any]:
+        points = args.get("points")
+        if not isinstance(points, list) or not 2 <= len(points) <= 128:
+            return {"ok": False, "status": "bad_path", "reason": "draw_path needs 2-128 normalized [x,y] points."}
+        return await self._execute_canvas_strokes([points], label=None)
+
+    async def draw_text(self, args: dict[str, Any]) -> dict[str, Any]:
+        from stroke_font import layout_text
+        try:
+            strokes = layout_text(str(args.get("text") or ""), int(args.get("x", -1)),
+                                  int(args.get("y", -1)), int(args.get("height", 36)))
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "status": "bad_text", "reason": str(exc)}
+        return await self._execute_canvas_strokes(strokes, label=str(args.get("text") or ""))
+
+    async def _execute_canvas_strokes(self, normalized_strokes: Sequence[Sequence[Sequence[int]]],
+                                      label: str | None) -> dict[str, Any]:
+        """Run vector strokes through the existing Windows synthetic-pen backend."""
+        if not self.payload or not isinstance(self.desk, DisplayDesk):
+            return {"ok": False, "status": "refused", "reason": "Canvas drawing requires the Windows display runtime."}
+        if not self.desk.execute:
+            return {"ok": False, "status": "preview", "reason": "Preview only; no pen input was sent."}
+        try:
+            obs, _ = self._observation()
+            _, listing = self._controls(obs)
+            text_now = self._viewport_text()
+        except Exception:
+            listing, text_now = "", []
+        if not (getattr(self, "_canvas_surface", False)
+                or looks_like_canvas(self._window_title(), listing, text_now)):
+            return {"ok": False, "status": "refused", "reason": "The active window is not identified as a drawing canvas."}
+        if not self.root:
+            return {"ok": False, "status": "refused", "reason": "No target window is pinned."}
+        if getattr(self._ledger(), "tool", None) != "draw":
+            return {"ok": False, "status": "refused",
+                    "reason": "Select the Pencil/Brush/Freehand tool first using the normal act tool. "
+                              "The pen stroke was not sent."}
+
+        payload = self.payload
+        image_w, image_h = payload.image_size
+        if image_w < 2 or image_h < 2:
+            return {"ok": False, "status": "bad_frame", "reason": "The latest frame has invalid dimensions."}
+        frame_bounds = self._app_rect() or payload.bounds
+        self.desk.frame_crop = frame_bounds
+        try:
+            import win32gui
+            client_l, client_t, client_r, client_b = win32gui.GetClientRect(self.root)
+            client_l, client_t = win32gui.ClientToScreen(self.root, (client_l, client_t))
+            client_r, client_b = win32gui.ClientToScreen(self.root, (client_r, client_b))
+        except Exception as exc:
+            return {"ok": False, "status": "refused", "reason": f"Cannot verify target client area: {exc}"}
+
+        screen_strokes: list[list[tuple[int, int]]] = []
+        total_length = 0.0
+        for raw in normalized_strokes:
+            if not isinstance(raw, (list, tuple)) or not 2 <= len(raw) <= 128:
+                return {"ok": False, "status": "bad_path", "reason": "Every stroke needs 2-128 points."}
+            mapped: list[tuple[int, int]] = []
+            for pair in raw:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    return {"ok": False, "status": "bad_path", "reason": "Each point must be an [x,y] pair."}
+                x, y = pair
+                if (not isinstance(x, (int, float)) or isinstance(x, bool)
+                        or not isinstance(y, (int, float)) or isinstance(y, bool)
+                        or not (0 <= x <= 1000 and 0 <= y <= 1000)):
+                    return {"ok": False, "status": "bad_path", "reason": "Point coordinates must be in 0..1000."}
+                image_point = (int(round(float(x) * (image_w - 1) / 1000)),
+                               int(round(float(y) * (image_h - 1) / 1000)))
+                if getattr(payload, "arm", "") == "stitched_atlas":
+                    point = map_atlas_point_to_screen(image_point, payload.tile_map)
+                else:
+                    point = map_image_point_to_screen(image_point, (image_w, image_h), payload.bounds)
+                if point is None:
+                    return {"ok": False, "status": "bad_path", "reason": "A point does not map to the visible canvas."}
+                sx, sy = int(point[0]), int(point[1])
+                if not (client_l <= sx < client_r and client_t <= sy < client_b
+                        and self.desk.rect[0] <= sx < self.desk.rect[2]
+                        and self.desk.rect[1] <= sy < self.desk.rect[3]):
+                    return {"ok": False, "status": "refused", "reason": "The stroke would leave the target window."}
+                refusal = self.desk.window_refusal((sx, sy))
+                if refusal:
+                    return {"ok": False, "status": "refused", "reason": refusal}
+                mapped.append((sx, sy))
+            for a, b in zip(mapped, mapped[1:]):
+                total_length += ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+            if len(mapped) >= 2:
+                screen_strokes.append(mapped)
+        if not screen_strokes or total_length < 2 or total_length > 12000:
+            return {"ok": False, "status": "bad_path", "reason": "Total stroke length must be 2-12000 pixels."}
+
+        # Interpolate each segment so the pen backend receives a continuous, dense path.
+        dense_strokes: list[list[tuple[int, int]]] = []
+        for stroke in screen_strokes:
+            dense = [stroke[0]]
+            for a, b in zip(stroke, stroke[1:]):
+                distance = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+                steps = max(1, int(math.ceil(distance / 8.0)))
+                dense.extend((int(round(a[0] + (b[0] - a[0]) * i / steps)),
+                              int(round(a[1] + (b[1] - a[1]) * i / steps))
+                              ) for i in range(1, steps + 1))
+            dense_strokes.append(dense)
+        if sum(len(s) for s in dense_strokes) > 2400:
+            return {"ok": False, "status": "bad_path", "reason": "The requested path is too dense; split it into shorter strokes."}
+
+        before = await asyncio.to_thread(self.desk.frame)
+        import threading
+        import ink
+        stop = threading.Event()
+
+        def check(point: tuple[int, int]) -> None:
+            if self._overridden():
+                raise InterruptedError("User took over during the stroke.")
+            refusal = self.desk.window_refusal(point)
+            if refusal:
+                raise InterruptedError(refusal)
+            if not (client_l <= point[0] < client_r and client_t <= point[1] < client_b):
+                raise InterruptedError("Stroke left the target client area.")
+
+        interrupted = ""
+        completed = 0
+        try:
+            for stroke in dense_strokes:
+                await asyncio.to_thread(ink.draw, stroke, check, stop)
+                completed += 1
+        except Exception as exc:
+            interrupted = str(exc)[:240]
+
+        await self._settle()
+        await self.send_frame()
+        after = self.payload.images[0]
+        try:
+            from PIL import Image
+            import io
+            before_pixels = np.asarray(Image.open(io.BytesIO(before)).convert("RGB"))
+            after_pixels = np.asarray(Image.open(io.BytesIO(after)).convert("RGB"))
+            local_strokes = [[(x - frame_bounds[0], y - frame_bounds[1]) for x, y in path]
+                             for path in dense_strokes[:completed]]
+            coverage = [ink.coverage(before_pixels, after_pixels, path) for path in local_strokes]
+        except Exception as exc:
+            coverage = []
+            interrupted = interrupted or f"Could not verify the rendered stroke: {exc}"
+        verified_paths = [path for path, score in zip(screen_strokes[:completed], coverage) if score >= 0.12]
+        verified_count = len(verified_paths)
+        drawn_ok = completed == len(screen_strokes) and verified_count == len(screen_strokes)
+        if verified_paths:
+            self._ledger().record_freehand(
+                verified_paths, frame_bounds, label if drawn_ok else None
+            )
+        drawn = self._ledger().summary()
+        if verified_count:
+            descriptor = (f"drawn text {label!r}" if drawn_ok and label
+                          else f"drew {verified_count} verified freehand stroke(s)")
+            self.done_steps.append(descriptor)
+            self._acted_since_verify = True
+        status = "halted" if self._overridden() else ("advanced" if drawn_ok else "no_ink")
+        reason = interrupted
+        if not reason and not drawn_ok:
+            reason = (f"Only {verified_count} of {len(screen_strokes)} requested strokes were verified."
+                      if verified_count else "No visible ink was detected along the requested path.")
+        return {
+            "ok": drawn_ok,
+            "status": status,
+            "strokes": len(screen_strokes),
+            "strokes_sent": completed,
+            "strokes_verified": verified_count,
+            "coverage": [round(value, 3) for value in coverage],
+            "reason": reason,
+            "screen": "Fresh frame captured after drawing; inspect it before the next stroke.",
+            "drawn_so_far": drawn,
+        }
+
     async def handle_act(self, call: Any, early: bool = False) -> tuple[dict[str, Any], str]:
         assert self.payload is not None
+        if (getattr(self, "_wake_word_enabled", False)
+                and (not getattr(self, "_wake_armed", False)
+                     or time.monotonic() > getattr(self, "_wake_expires_at", 0.0))):
+            self._wake_armed = False
+            return ({"ok": False, "status": "wake_word_required",
+                     "message": "Wake-name mode is armed only after the user says Nyx, Cortana or Alice. "
+                                "Do not perform any desktop action yet.", **self._anchor()},
+                    "waiting for wake name")
         et = getattr(self, "_early_task", None)
         if not early and et is not None and not et.done():
             # The model's first step waits for the open started while the user talked.
@@ -4983,6 +5414,11 @@ class StreamAgent:
             await self.send_frame()
         self._cell_refusal = None
         actions = parse_tool_call_to_actions(self._cells_to_points(call), self.payload)
+        canvas_steps_deferred = 0
+        if getattr(self, "_canvas_surface", False) or looks_like_canvas(self._window_title()):
+            actions, canvas_steps_deferred = limit_canvas_batch(actions, self._ledger().tool)
+            if canvas_steps_deferred:
+                self.log(f"[canvas] deferred {canvas_steps_deferred} batched step(s) until the next fresh frame")
         if self._cell_refusal:
             return {"ok": False, "status": "refused_before_input", "reason": self._cell_refusal, **self._anchor()}, "cell refused"
         if (os.environ.get("SLIP_KEEP_TAB", "1") != "0" and self.root and self.desk.execute
@@ -5632,9 +6068,15 @@ class StreamAgent:
                 and (actions[0].keys or "").strip().casefold() == done[0]):
             return {"ok": True, "status": "already_done", "message": "That key was already pressed locally."}, desc
         sig = action_signature(actions)
-        # A repeat is refused only when the identical act last time changed nothing on screen
-        # (a stale-screen replay or a dead control). Live 2048: repeating a key pattern after
-        # seeing its effect is legitimate, and refusing it stalled the game at 28 moves.
+        # Once a click batch has visibly changed the screen, replaying it blindly is not progress:
+        # take the new frame and plan the next target. Intentional repeated clicks belong in one batch.
+        if _is_replayed_click_batch(actions, sig, self._last_sig, self._last_changed):
+            return {"ok": False, "status": "repeat_refused",
+                    "message": ("That exact click batch already changed the screen. Do not click it again. "
+                                "Inspect the latest frame and adapt the next action to the new state."),
+                    **self._anchor()}, desc
+        # Keyboard/game patterns may legitimately repeat when they have an effect; no-change loops
+        # and excessive repetitions still stop here.
         if sig == self._last_sig and (not self._last_changed or self._repeats >= MAX_REPEATS):
             return {"ok": False, "status": "repeat_refused",
                     "message": (("Those directions cannot move anything right now: the board is not over, "
@@ -5775,13 +6217,15 @@ class StreamAgent:
             self.desk.hold_focus()
         try:
             return await self._run_segments(actions, sig, desc, text_before, before_frame, approved,
-                                            typed_in_bar=typed_in_bar)
+                                            typed_in_bar=typed_in_bar,
+                                            canvas_steps_deferred=canvas_steps_deferred)
         finally:
             if hasattr(self.desk, "release_focus"):
                 self.desk.release_focus()
 
     async def _run_segments(self, actions, sig, desc, text_before, before_frame,
-                            approved, *, typed_in_bar: bool = False) -> tuple[dict[str, Any], str]:
+                            approved, *, typed_in_bar: bool = False,
+                            canvas_steps_deferred: int = 0) -> tuple[dict[str, Any], str]:
         actions = list(actions)
         results: list[Any] = []
         planned = len(actions)
@@ -6105,7 +6549,12 @@ class StreamAgent:
                                         if a.op == "type" and (a.text or "").strip()), "")
         elif any(a.op == "key" and (a.keys or "").strip().casefold() in ("enter", "return") for a in actions):
             self._pending_typed = ""
-        return {"ok": ok, "steps": per_step, **failure, **({"keys_no_effect": dead_keys} if dead_keys else {}),
+        return {"ok": ok, "steps": per_step, **failure,
+                **({"canvas_steps_deferred": canvas_steps_deferred,
+                   "canvas_guidance": ("Only the first drawing stroke was executed. The remaining planned steps were not run "
+                                       "because the canvas has changed. Inspect the fresh frame and plan the next stroke." )}
+                   if canvas_steps_deferred else {}),
+                **({"keys_no_effect": dead_keys} if dead_keys else {}),
                 **({"checkboxes": boxes} if boxes else {}),
                 **({"tip": "To reach a section of a long page (comments, reviews, specs, answers), call find "
                            "with its heading instead of scrolling: it scrolls there and returns the text under "
@@ -7252,6 +7701,7 @@ class StreamAgent:
             # suggestion lists were refused as "not empty space" and it could not click at all).
             self.agent.allow_unlabeled = True
         self._canvas = CanvasLedger()
+        self._canvas_surface = looks_like_canvas(self._window_title(), listing)
         if isinstance(self.desk, DisplayDesk):
             self.desk.type_guard = self._type_refusal
         self.desk.caret_probe = self._caret_field
@@ -7439,6 +7889,18 @@ class StreamAgent:
                                 status = "halted"
                                 break
                             name = _get(call, "name", "")
+                            if (getattr(self, "_wake_word_enabled", False)
+                                    and (not getattr(self, "_wake_armed", False)
+                                         or time.monotonic() > getattr(self, "_wake_expires_at", 0.0))
+                                    and name != "done"):
+                                self._wake_armed = False
+                                await self._respond(call, {
+                                    "ok": False, "status": "wake_word_required",
+                                    "message": "Wake-name mode is enabled. Do not execute or inspect tools yet. "
+                                               "Wait until the user says Nyx, Cortana or Alice."
+                                })
+                                self._last_activity = time.perf_counter()
+                                continue
                             if persistent and getattr(self, "_awaiting_speech", False) and name != "wait":
                                 # Voice: the last task is done. Usually the model is repeating the
                                 # old request (live: the SD card added four times), but Gemini does
@@ -7734,6 +8196,23 @@ class StreamAgent:
                                 await self._respond(call, result)
                                 calls -= 1                    # watching is not a step toward the limit
                                 self._last_activity = time.perf_counter()
+                                continue
+                            if name in ("draw_path", "draw_text"):
+                                args = _get(call, "args", None) or {}
+                                args = args if isinstance(args, dict) else {}
+                                self._acting = True
+                                try:
+                                    result = (await self.draw_path(args) if name == "draw_path"
+                                              else await self.draw_text(args))
+                                except Exception as exc:
+                                    result = {"ok": False, "status": "error", "reason": repr(exc)[:240]}
+                                self.log(f"[call {calls}] {(time.perf_counter() - started) * 1000:.0f}ms | "
+                                         f"{name} | {result.get('status')} | {result.get('reason') or result.get('coverage')}")
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                if result.get("status") == "halted":
+                                    status = "halted"
+                                    break
                                 continue
                             if name == "progress":
                                 args = _get(call, "args", None) or {}
@@ -8170,6 +8649,14 @@ def run_instant(goal: str, desk: Any, root: int, rect: Sequence[int]) -> dict[st
 async def _run_cli(args: argparse.Namespace) -> int:
     import model_policy
 
+    if args.repeat and not args.repeat_child and not (args.voice or args.voice_script):
+        if args.goal_stdin:
+            import sys as _sys
+            print("@@ready", flush=True)
+            args.goal = (await asyncio.to_thread(_sys.stdin.readline)).strip()
+            args.goal_stdin = False
+        return await _run_repeat_supervisor(args)
+
     early_mic = None
     if args.voice and not args.voice_script and os.environ.get("SLIP_EARLY_MIC", "1") != "0":
         # Listen from the first moment, before the window lookup and the Live connection
@@ -8525,7 +9012,8 @@ def main() -> int:
     ap.add_argument("--speak", action="store_true", help="play the model's voice replies")
     ap.add_argument("--no-overlay", action="store_true", help="hide the working card at the top of the screen")
     ap.add_argument("--status-stdout", action="store_true", help="report status to a parent launcher instead")
-    ap.add_argument("--repeat", action="store_true", help="repeat completed typed driver tasks until the parent stops this process")
+    ap.add_argument("--repeat", action="store_true", help="repeat a completed typed task in a fresh sequential run")
+    ap.add_argument("--repeat-child", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     try:
         return asyncio.run(_run_cli(args))

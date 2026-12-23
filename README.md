@@ -95,6 +95,19 @@ See [Android setup](ANDROID.md) and the [Android source](android/).
 
 Some newer HUD and repeat-mode work may be available on the development branch before it reaches a stable release. Check the [pull requests](https://github.com/zmlsaggg/NyxExtended/pulls) and [releases](https://github.com/zmlsaggg/NyxExtended/releases) for the exact state.
 
+## PR #14: adaptive actions and configurable HUD
+
+The development branch also adds the following improvements:
+
+- **Adaptive action guard:** prevents replaying an identical click batch after it has already changed the screen. Nyx must inspect a fresh frame and plan the next action from the updated state.
+- **Sequential repeat:** optional and disabled by default. Each repeat starts as a separate task process only after the previous run reports a successful `done`. Errors, cancellation and unverified outcomes stop the sequence.
+- **Manual mouse mode:** optionally allows physical mouse movement and clicks while Nyx is active; keyboard takeover and the emergency stop remain available.
+- **Wake-name gate:** optional voice gate for “Nyx” / “Nix”, “Cortana” and “Alice”. It uses the selected Live provider's transcription; it is not offline wake-word detection.
+- **HUD appearance:** Matte, Glass and Crystal panel modes, an expanding orb press ripple, refined skin controls and a prompt that follows the selected assistant identity.
+- **Multi-window HUD:** option to open two additional stacked Nyx widgets for separate tasks.
+
+The same PR adds regression coverage for adaptive click handling, repeat-process arguments and wake-name aliases, plus the [Forge integration scope](docs/FORGE_SCOPE.md). Forge's research/training assets are not bundled or represented as a runtime port.
+
 ## Inherited from the original Nyx
 
 The following capabilities come from the upstream project and remain part of NyxExtended:

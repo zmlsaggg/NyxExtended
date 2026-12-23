@@ -572,6 +572,10 @@ class HookThread:
                     self._drift.anchor = pt          # drift is measured from where it enters
                 elif not self._counts_now():
                     self._drift.anchor = pt
+                elif os.environ.get("SLIP_ALLOW_USER_CLICKS", "0") == "1":
+                    # Let physical pointer movement/clicks coexist with Nyx; the next observation
+                    # still re-reads the screen. Keyboard takeover and emergency stop remain active.
+                    self._drift.anchor = pt
                 elif wparam == WM_MOUSEMOVE:
                     if self._drift.moved(pt):
                         self.bus.feed_override("mouse", detail="move")

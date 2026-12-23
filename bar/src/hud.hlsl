@@ -19,7 +19,7 @@ cbuffer Params : register(b0)
     float4 uAccentB;     // secondary orb RGB, pulse
     float4 uBackInfo;    // back_w, back_h, has_backdrop (0|1), opacity
     float4 uForm;        // morph from, to, progress 0..1, use accent B
-    float4 uAux;         // x: working (shimmer + particles on the bar), y: answer-card glow
+    float4 uAux;         // x: working, y: answer-card glow, z: orb skin shader id, w: panel material (0 matte / 1 glass / 2 crystal)
 };
 
 Texture2D    gBack : register(t0);
@@ -90,16 +90,16 @@ float4 renderGlassPanel(float2 px, float4 box, float rad, float darkStrength, fl
 
     float3 obsidian = float3(0.060, 0.062, 0.074);
     float3 col = obsidian;
-#ifdef SLATE
-    // Nocturne matte slate gray (#151518) + subtle grain + crisp 1px edge (#27272b),
-    // matching nocturne-native/src/optics.wgsl (no bubble rim, no rainbow split, no thick sheen).
-    col = float3(0.082, 0.082, 0.094) + nGrain(floor(px)) * 0.021;
-    float edgeLine = smoothstep(1.45, 0.45, depth);
-    float top = saturate(-nrm.y);
-    col += (float3(0.071, 0.071, 0.075) + 0.019 * top) * edgeLine;
-    float a = cov * 0.985;
-    return float4(col * a, a);
-#else
+    // Matte keeps the previous slate surface exactly; glass and crystal reveal more of the desktop.
+    if (uAux.w < 0.5)
+    {
+        col = float3(0.082, 0.082, 0.094) + nGrain(floor(px)) * 0.021;
+        float edgeLine = smoothstep(1.45, 0.45, depth);
+        float top = saturate(-nrm.y);
+        col += (float3(0.071, 0.071, 0.075) + 0.019 * top) * edgeLine;
+        float matteA = cov * 0.985;
+        return float4(col * matteA, matteA);
+    }
     if (uBackInfo.z > 0.5)
     {
         float2 sp = px - nrm * bend * 30.0 * uScale;
@@ -108,12 +108,13 @@ float4 renderGlassPanel(float2 px, float4 box, float rad, float darkStrength, fl
         b.r = frost(sp + nrm * ca, 3.4).r;
         b.g = frost(sp, 3.4).g;
         b.b = frost(sp - nrm * ca, 3.4).b;
-        // Clear dark glass like the orb's body: the desktop shows through mostly at the
-        // curved rim, the middle stays deep and dark (12-18: 0.34 read milky on white pages).
-        float smoke = lerp(0.62, 0.86, saturate(depth / 22.0));
-        col = lerp(b * 0.55, obsidian, smoke);
+        float crystal = step(1.5, uAux.w);
+        float smokeGlass = lerp(0.34, 0.58, saturate(depth / 22.0));
+        float smokeCrystal = lerp(0.13, 0.34, saturate(depth / 22.0));
+        float smoke = lerp(smokeGlass, smokeCrystal, crystal);
+        col = lerp(b * 0.62, obsidian, smoke);
     }
-    col += nGrain(floor(px)) * 0.030;
+    col += nGrain(floor(px)) * lerp(0.018, 0.008, step(1.5, uAux.w));
 
     float theta = -0.44;
     float la = dot(nrm, float2(cos(theta), sin(theta)));
@@ -125,17 +126,14 @@ float4 renderGlassPanel(float2 px, float4 box, float rad, float darkStrength, fl
     float3 rainbow = float3(gauss((depth - 1.4) / 0.7), gauss((depth - 2.2) / 0.7), gauss((depth - 3.0) / 0.8));
     col += cool * rim * (0.55 + 0.45 * light) + rainbow * split * 0.6;
 
-    // Specular sheen along the top inner edge (key light from above), and a broad soft one.
     float top = saturate(-nrm.y);
     col += float3(1.0, 1.0, 1.0) * gauss((depth - 2.6) / 2.2) * powpos(top, 2.0) * 0.10;
 
-    // The orb lights its neighbours: its colour on the rim and the glass nearest it.
     float og = exp(-length(px - uOrb.xy) / (90.0 * uScale));
     col += cool * og * (rim * 0.7 + bend * 0.06) * rimAccent;
 
-    float a = cov * 0.96;
-    return float4(col * a, a);
-#endif
+    float panelAlpha = cov * lerp(0.90, 0.76, step(1.5, uAux.w));
+    return float4(col * panelAlpha, panelAlpha);
 }
 
 // Working: a light sweep across the bar and the orb's particles travelling round its rim.
@@ -576,6 +574,17 @@ float4 ps(VSOut i) : SV_Target
     float4 pill = renderGlassPanel(px, uPill, prad, 0.64, 0.45);
     float4 fx   = activeFx(px, uPill, prad);
     float4 orb  = renderGlassOrb(px);
+    // Alice-like press feedback: an animated ripple expands across the orb after a tap.
+    float pulse = saturate(uForm.w);
+    if (pulse > 0.001)
+    {
+        float radial = length((px - uOrb.xy) / max(uOrb.z, 1.0));
+        float waveRadius = lerp(1.18, 0.16, pulse);
+        float ring = exp(-abs(radial - waveRadius) * 34.0) * pulse;
+        float ringAlpha = saturate(ring * 0.58);
+        float4 ripple = float4(uAccentA.rgb * ringAlpha, ringAlpha);
+        orb = over(ripple, orb);
+    }
     float4 res  = over(orb, over(fx, over(pill, cap)));
     return res * uBackInfo.w;
 }
