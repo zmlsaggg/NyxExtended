@@ -104,7 +104,8 @@ STREAM_INSTRUCTION = (
     "folders is NOT consequential. "
     "On a drawing canvas, use draw_path for a continuous curved/freehand stroke and draw_text for horizontal printed labels; "
     "do not build one curve or word from many guessed drag calls. Draw one manual shape/stroke at a time and inspect the fresh frame "
-    "before choosing the next one. These canvas tools are optional additions: keep using act for ordinary desktop work. "
+    "before choosing the next one. Select Pencil/Brush/Freehand with act before calling either drawing tool. "
+    "These canvas tools are optional additions: keep using act for ordinary desktop work. "
     "Call done as soon as the goal is visible on screen."
 )
 if os.environ.get("SLIP_COPY_EXACT", "1") != "0":
@@ -5207,7 +5208,8 @@ class StreamAgent:
             text_now = self._viewport_text()
         except Exception:
             listing, text_now = "", []
-        if not looks_like_canvas(self._window_title(), listing, text_now):
+        if not (getattr(self, "_canvas_surface", False)
+                or looks_like_canvas(self._window_title(), listing, text_now)):
             return {"ok": False, "status": "refused", "reason": "The active window is not identified as a drawing canvas."}
         if not self.root:
             return {"ok": False, "status": "refused", "reason": "No target window is pinned."}
@@ -5413,7 +5415,7 @@ class StreamAgent:
         self._cell_refusal = None
         actions = parse_tool_call_to_actions(self._cells_to_points(call), self.payload)
         canvas_steps_deferred = 0
-        if looks_like_canvas(self._window_title()):
+        if getattr(self, "_canvas_surface", False) or looks_like_canvas(self._window_title()):
             actions, canvas_steps_deferred = limit_canvas_batch(actions, self._ledger().tool)
             if canvas_steps_deferred:
                 self.log(f"[canvas] deferred {canvas_steps_deferred} batched step(s) until the next fresh frame")
@@ -7697,6 +7699,7 @@ class StreamAgent:
             # suggestion lists were refused as "not empty space" and it could not click at all).
             self.agent.allow_unlabeled = True
         self._canvas = CanvasLedger()
+        self._canvas_surface = looks_like_canvas(self._window_title(), listing)
         if isinstance(self.desk, DisplayDesk):
             self.desk.type_guard = self._type_refusal
         self.desk.caret_probe = self._caret_field
