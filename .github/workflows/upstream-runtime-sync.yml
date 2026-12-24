@@ -17,9 +17,10 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out fork
+      - name: Check out fork main
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Fetch original Nyx
