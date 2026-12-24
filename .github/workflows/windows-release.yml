@@ -97,6 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Adaptive action / repeat tests failed" }
 
       - name: Upload installer from this code change
+        if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Sync upstream Nyx runtime functions')
         uses: actions/upload-artifact@v7.0.2
         with:
           name: Nyx-${{ steps.version.outputs.value }}-x64-setup
@@ -105,7 +106,7 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release after main build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'Sync upstream Nyx runtime functions')
         uses: softprops/action-gh-release@v3.0.6
         with:
           name: Nyx v${{ steps.version.outputs.value }}
