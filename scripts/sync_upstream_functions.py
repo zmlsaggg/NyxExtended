@@ -175,8 +175,12 @@ def main() -> int:
     write_summary(updated, conflicts, skipped)
     set_output("changed", "true" if updated else "false")
     if conflicts:
-        print("Conflicting files were kept unchanged and will be retried next run:")
+        print("Overlapping hunks kept from NyxExtended; independent upstream hunks were still merged:")
         for path in conflicts:
+            print(f"  - {path}")
+    if hard_conflicts:
+        print("Add/add collisions with no common base remain for manual resolution:")
+        for path in hard_conflicts:
             print(f"  - {path}")
     if updated:
         print("Merged:")
