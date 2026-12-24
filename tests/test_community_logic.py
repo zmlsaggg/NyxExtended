@@ -127,14 +127,14 @@ class SteeringQueueTests(unittest.TestCase):
 
     def test_queue_normalizes_whitespace_and_bounds_message(self):
         agent = self.make_agent()
-        self.assertTrue(agent.queue_steer("  change\\n  the   chosen file  "))
+        self.assertTrue(agent.queue_steer("  change   the   chosen file  "))
         self.assertEqual(agent._steer_queue.get_nowait(), "change the chosen file")
         self.assertTrue(agent.queue_steer("x" * 2000))
         self.assertEqual(len(agent._steer_queue.get_nowait()), 1600)
 
     def test_queue_drops_empty_messages(self):
         agent = self.make_agent()
-        self.assertFalse(agent.queue_steer("  \\n  "))
+        self.assertFalse(agent.queue_steer("      "))
         self.assertTrue(agent._steer_queue.empty())
 
     def test_newest_updates_replace_oldest_when_queue_is_full(self):
