@@ -119,7 +119,8 @@ if __name__ == "__main__":
     raise SystemExit(bad)
 
 
-_GAP_ASKED = re.compile(r"\bby how much\b|\bhow much (?:more|less|cheaper|bigger|smaller|higher|lower|longer|shorter)\b|"
+_GAP_ASKED = re.compile(r"\bby how much\b|\bhow much (?:more|less|cheaper|bigger|smaller|higher|lower|longer|shorter|"
+                        r"deeper|taller|older|younger|heavier|lighter|faster|slower|larger|greater|wider|farther|further|warmer|colder)\b|"
                         r"\bhow many more\b|\bhow many fewer\b|\b(?:what(?:'s| is) the |the )?difference\b|\bhow far apart\b", re.I)
 _NUM = re.compile(r"(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.])\d+(?:\.\d+)?")
 
@@ -131,6 +132,10 @@ def gap_missing(goal: str, answer: str) -> str | None:
     if not goal or not answer or not _GAP_ASKED.search(goal):
         return None
     nums = [float(n.replace(",", "")) for n in _NUM.findall(answer)]
+    if len(nums) == 1 and not re.search(r"\b(?:than|more|less|difference|gap|by|extra)\b", answer, re.I):
+        # 12-23 'which lake is the deepest, and how much deeper than Orrin?': 'Vessa, at 341 meters.'
+        return ("The request also asks by how much (the difference to the other one), and your answer gives only one "
+                "amount. Work the difference out and include it, with the rest of the answer.")
     if len(nums) < 2:
         return None
     for i, a in enumerate(nums):
