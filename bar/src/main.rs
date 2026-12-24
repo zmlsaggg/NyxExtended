@@ -941,7 +941,7 @@ impl App {
             return;
         }
         self.persist_widget_settings();
-        if matches!(kind, 8 | 10 | 11 | 12 | 13) {
+        if matches!(kind, 8 | 9 | 10 | 11 | 12 | 13) {
             self.drop_warm();
             self.prewarm(self.target);
         }
