@@ -24,7 +24,7 @@ jobs:
       - name: Fetch original Nyx
         run: |
           git remote add upstream https://github.com/Kryzern/Nyx.git
-          git fetch upstream main --no-tags
+          git fetch upstream +refs/heads/main:refs/remotes/upstream/main --no-tags
 
       - name: Merge upstream runtime functions
         id: sync
