@@ -23,6 +23,23 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
     def rows(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()]
 
+
+    def test_voice_provider_does_not_change_typed_task_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory) / "settings.json"
+            settings.write_text(json.dumps({"voice_provider": "OpenAI Realtime"}), encoding="utf-8")
+            with patch.object(policy, "SETTINGS", settings):
+                self.assertEqual(policy.selected_provider("chat"), "google")
+                self.assertEqual(policy.selected_provider("voice"), "openai")
+
+    def test_gemini_key_uses_nyx_shared_credential_resolver(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("api_brain.find_api_key", side_effect=lambda name: {
+                "GEMINI_API_KEY": "saved-gemini-key"
+            }.get(name, "")) as resolver:
+                self.assertEqual(policy.api_key("google"), "saved-gemini-key")
+                resolver.assert_called_once_with("GEMINI_API_KEY")
+
     async def test_live_override_blocked_before_key_lookup(self):
         with patch("slip.gemini_key") as key, self.assertRaises(SystemExit):
             await slip.live(Mock(), SimpleNamespace(chat=True, model="gemini-3.6-flash"))
