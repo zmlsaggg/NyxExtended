@@ -1150,7 +1150,11 @@ impl App {
                             if !task.is_empty() {
                                 let permitted = {
                                     let mut sh = shared.lock().unwrap();
-                                    if sh.multi_spawned < 2 {
+                                    sh.multi_children.retain_mut(|child| {
+                                        matches!(child.try_wait(), Ok(None))
+                                    });
+                                    sh.multi_spawned = sh.multi_children.len();
+                                    if sh.multi_spawned < 1 {
                                         sh.multi_spawned += 1;
                                         true
                                     } else {
@@ -2307,9 +2311,13 @@ fn main() -> windows::core::Result<()> {
         let scale = dpi / 96.0;
         let px_w = (WIN_W as f32 * scale).round() as i32;
         let px_h = (WIN_H as f32 * scale).round() as i32;
-        let pos_x = saved_widget_pos.map(|p| p.0 as i32).unwrap_or(mr.0 + (mr.2 - mr.0 - px_w) / 2);
+        let base_x = saved_widget_pos.map(|p| p.0 as i32).unwrap_or(mr.0 + (mr.2 - mr.0 - px_w) / 2);
         let base_y = saved_widget_pos.map(|p| p.1 as i32).unwrap_or(mr.1 + 8);
-        let pos_y = base_y.min(mr.3 - px_h - 8).max(mr.1 + 8);
+        // Keep a delegated session visibly separate instead of spawning it directly over the parent.
+        let pos_x = (base_x + if is_multi_child { 44 } else { 0 })
+            .min(mr.2 - px_w - 8).max(mr.0 + 8);
+        let pos_y = (base_y + if is_multi_child { 116 } else { 0 })
+            .min(mr.3 - px_h - 8).max(mr.1 + 8);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), pos_x, pos_y, px_w, px_h, SWP_NOACTIVATE);
         // Hidden from capture only while the agent runs (so it never sees itself);
         // otherwise Win+Shift+S and screen recorders can capture the bar.
@@ -2393,7 +2401,7 @@ fn main() -> windows::core::Result<()> {
             is_multi_child,
             multi_children,
             orb_pulse_at: None,
-            custom_pos,
+            custom_pos: custom_pos || is_multi_child,
             drag_mode: 0,
             drag_start: (0, 0),
             drag_origin: (pos_x, pos_y),
