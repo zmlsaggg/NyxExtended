@@ -8958,6 +8958,14 @@ async def _run_cli(args: argparse.Namespace) -> int:
                         print(message, file=sys.stderr, flush=True)
                     return 2
                 if attempt >= 3 or not transient_server_error(e):
+                    if args.status_stdout:
+                        detail = str(e).strip().replace("\\r", " ").replace("\\n", " ")[:220]
+                        message = f"Live connection failed ({type(e).__name__}): {detail or 'unknown error'}"
+                        print("@@status " + json.dumps({"state": "stopped", "caption": message}), flush=True)
+                        print(json.dumps({"status": "error", "answer": message}), flush=True)
+                        if _rl is not None:
+                            _rl.close({"status": "error", "path": "live", "error_type": type(e).__name__})
+                        return 2
                     raise
                 a = locals().get("agent")
                 if a is not None:
