@@ -434,8 +434,9 @@ class Executor:
         for i, step in enumerate(steps):
             result = self.execute(step)
             if (result.status == "no_evidence" and os.environ.get("SLIP_KEY_RUN", "1") != "0"
-                    and nav.fullmatch(str(step.name or "")) and i + 1 < len(steps)
-                    and nav.fullmatch(str(steps[i + 1].name or ""))):
+                    and nav.fullmatch(str(step.name or ""))
+                    and (i + 1 < len(steps) and nav.fullmatch(str(steps[i + 1].name or ""))
+                         or any(r.status == "advanced" and r.reason != "ran; no visible change" for r in results))):
                 # A run of arrow/WASD presses (a game): one press that moved nothing ran fine and
                 # must not drop the rest of the run (12-19 2048: 'no_evidence timeout' cost a turn).
                 result = StepResult(step.name, "advanced", "ran; no visible change", result.stamp, result.value)
