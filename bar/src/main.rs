@@ -216,6 +216,7 @@ struct App {
     key_saved: [bool; 5],
     brain: String,
     voice_provider: String,                            // selected speech-to-speech provider
+    mouse_speed: String,                               // Slow / Normal / Fast virtual cursor
     no_api_mode: String,                               // Auto / On / Off
     no_api_site: String,                               // selected public playground
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
@@ -504,6 +505,11 @@ impl App {
             .arg("--timeout")
             .arg(if voice { "900" } else { "240" })
             .env("PYTHONIOENCODING", "utf-8")
+            .env("SLIP_CURSOR_GLIDE", match self.mouse_speed.as_str() {
+                "Slow" => "2.0",
+                "Fast" => "0.65",
+                _ => "1.0",
+            })
             .env("SLIP_ALLOW_USER_CLICKS", if self.allow_user_clicks { "1" } else { "0" })
             .env("SLIP_WAKE_WORD", if voice && self.wake_word { "1" } else { "0" })
             .env("NYX_MULTITASK", if self.multi_window && !self.is_multi_child { "1" } else { "0" })
@@ -852,6 +858,9 @@ impl App {
         self.brain = get("brain");
         self.voice_provider = get("voice_provider");
         if self.voice_provider.is_empty() { self.voice_provider = "Gemini Live".to_string(); }
+        self.mouse_speed = match get("mouse_speed").as_str() {
+            "Slow" => "Slow".to_string(), "Fast" => "Fast".to_string(), _ => "Normal".to_string(),
+        };
         self.no_api_mode = match get("no_api_mode").to_lowercase().as_str() {
             "on" => "On".to_string(), "off" => "Off".to_string(), _ => "Auto".to_string(),
         };
@@ -902,9 +911,10 @@ impl App {
             11 => (vec!["Off".to_string(), "On".to_string()], if self.wake_word { "On" } else { "Off" }.to_string()),
             12 => (vec!["Auto".to_string(), "On".to_string(), "Off".to_string()], self.no_api_mode.clone()),
             13 => (vec!["DeepSeek".to_string(), "Qwen".to_string(), "Google AI Mode".to_string()], self.no_api_site.clone()),
+            14 => (vec!["Slow".to_string(), "Normal".to_string(), "Fast".to_string()], self.mouse_speed.clone()),
             _ => return,
         };
-        let mut all = if matches!(kind, 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13) { Vec::new() } else { vec![String::new()] };
+        let mut all = if matches!(kind, 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14) { Vec::new() } else { vec![String::new()] };
         all.extend(list);
         let i = all.iter().position(|x| *x == cur).unwrap_or(0);
         let n = all.len();
@@ -927,6 +937,7 @@ impl App {
                 11 => self.wake_word = name == "On",
                 12 => self.no_api_mode = name,
                 13 => self.no_api_site = name,
+                14 => self.mouse_speed = name,
                 _ => return,
             }
             let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
@@ -941,12 +952,13 @@ impl App {
             v["no_api_mode"] = self.no_api_mode.to_lowercase().into();
             v["no_api_site"] = self.no_api_site.clone().into();
             v["permissions"] = (match self.perms.as_str() { "Never" => "never", "Go ahead" => "auto", "Bypass" => "bypass", _ => "ask" }).into();
+            v["mouse_speed"] = self.mouse_speed.clone().into();
             let _ = std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default());
         } else {
             return;
         }
         self.persist_widget_settings();
-        if matches!(kind, 8 | 9 | 10 | 11 | 12 | 13) {
+        if matches!(kind, 8 | 9 | 10 | 11 | 12 | 13 | 14) {
             self.drop_warm();
             self.prewarm(self.target);
         }
@@ -1032,14 +1044,14 @@ impl App {
         }
         let live_text = {
             let mut sh = self.shared.lock().unwrap();
-            if sh.voice_on {
-                let clean = goal.replace('\r', " ").replace('\n', " ");
+            if sh.voice_on || sh.state == HudState::Working {
+                let clean = goal.replace('\r', " ").replace('\n', " ").trim().to_string();
                 let sent = sh.proc.as_mut()
                     .and_then(|ch| ch.stdin.as_mut())
                     .map(|stdin| writeln!(stdin, "text {}", clean).and_then(|_| stdin.flush()).is_ok())
                     .unwrap_or(false);
                 if !sent { sh.pending_text.push(clean.clone()); }
-                sh.transcript = clean;
+                sh.transcript = format!("Steering: {}", clean);
                 sh.transcript_at = Instant::now();
                 sh.caption.clear();
                 sh.card = false;
@@ -1110,7 +1122,7 @@ impl App {
                 }
                 match reused.or_else(|| cmd.spawn().ok()) {
                     Some(mut ch) => {
-                        if voice && !sh.pending_text.is_empty() {
+                        if !sh.pending_text.is_empty() {
                             if let Some(stdin) = ch.stdin.as_mut() {
                                 for text in std::mem::take(&mut sh.pending_text) {
                                     let _ = writeln!(stdin, "text {}", text);
@@ -1434,7 +1446,8 @@ impl App {
         } else {
             self.input.clone()
         };
-        let text_entry = (state == HudState::Idle && !voice_on) || (voice_on && self.editing);
+        let text_entry = (state == HudState::Idle && !voice_on)
+            || (voice_on && self.editing) || (state == HudState::Working && self.editing);
         let input_layout = if text_entry && !shown_input.is_empty() {
             self.gfx.layout_text(&shown_input, &self.gfx.fonts.input, input_max_w, 96.0).ok()
         } else {
@@ -1482,7 +1495,8 @@ impl App {
         } else {
             self.stop_rect = Rect::default();
         }
-        self.input_rect = if (state == HudState::Idle && !voice_on) || voice_on {
+        self.input_rect = if (state == HudState::Idle && !voice_on) || voice_on
+            || (state == HudState::Working && self.editing) {
             Rect::new(pill_x, PILL_Y, PILL_W - 200.0, pill_h)
         } else { Rect::default() };
 
@@ -1519,6 +1533,7 @@ impl App {
                 (11u8, "Wake name mode", if self.wake_word { "On" } else { "Off" }.into(), false),
                 (12u8, "No API mode", self.no_api_mode.clone(), false),
                 (13u8, "Playground", self.no_api_site.clone(), false),
+                (14u8, "Mouse speed", self.mouse_speed.clone(), false),
             ];
             for (ki, (label, _, _)) in KEY_SLOTS.iter().enumerate() {
                 let status = if editing_key_now == Some(ki) {
@@ -1654,7 +1669,11 @@ impl App {
         // What it is doing: a small pill under the orb ("Clicking…").
         let act_label = act_word.filter(|_| state == HudState::Working)
             .map(|w| format!("{w}\u{2026}"));
-        let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
+        let work_label: String = if state == HudState::Working && self.editing {
+            "TYPE A CHANGE · ENTER SENDS".to_string()
+        } else {
+            act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string())
+        };
         let voice_label: String = act_label.clone().unwrap_or_else(|| "LIVE · talk or click field to type · Enter sends".to_string());
 
         // Nocturne liquid-glass orb palettes
@@ -2104,7 +2123,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let max_scroll = (12 + KEY_SLOTS.len()).saturating_sub(5);
+                let max_scroll = (15 + KEY_SLOTS.len()).saturating_sub(5);
                 if delta < 0 {
                     app.settings_scroll = (app.settings_scroll + 1).min(max_scroll);
                 } else if delta > 0 {
@@ -2175,20 +2194,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else if app.input_rect.contains(x, y) {
                 let st = app.shared.lock().unwrap().state;
                 let voice_on = app.shared.lock().unwrap().voice_on;
-                if voice_on || st != HudState::Working {
+                if st != HudState::Working && !voice_on {
                     let fg = GetForegroundWindow();
                     if !fg.0.is_null() && fg != hwnd {
                         app.target = pick_target(fg, hwnd);
                     }
-                    app.editing = true;
-                    if !voice_on {
-                        app.shared.lock().unwrap().state = HudState::Idle;
-                        app.prewarm(app.target);
-                    }
-                    app.allow_focus(true);
-                    let _ = SetForegroundWindow(hwnd);
-                    let _ = SetFocus(Some(hwnd));
+                    app.shared.lock().unwrap().state = HudState::Idle;
+                    app.prewarm(app.target);
                 }
+                app.editing = true;
+                app.allow_focus(true);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
             }
             app.render();
             LRESULT(0)
@@ -2435,6 +2452,11 @@ fn main() -> windows::core::Result<()> {
                 .and_then(|v| v.get("voice_provider").and_then(|x| x.as_str()).map(str::to_string))
                 .filter(|s| ["Gemini Live", "OpenAI Realtime", "Grok Voice"].contains(&s.as_str()))
                 .unwrap_or_else(|| "Gemini Live".to_string()),
+            mouse_speed: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("mouse_speed").and_then(|x| x.as_str()).map(str::to_string))
+                .filter(|s| ["Slow", "Normal", "Fast"].contains(&s.as_str()))
+                .unwrap_or_else(|| "Normal".to_string()),
             no_api_mode: std::fs::read_to_string(nyx_root().join("results").join("settings.json")).ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                 .and_then(|v| v.get("no_api_mode").and_then(|x| x.as_str()).map(str::to_string))
