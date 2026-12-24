@@ -517,6 +517,10 @@ class HookThread:
             raise OSError("Windows only")
         self.bus, self.winevents, self.overrides = bus, winevents, overrides
         self.move_threshold = move_threshold_px
+        try:
+            self.steering_hwnd = int(os.environ.get("NYX_STEERING_HWND", "0") or 0)
+        except (TypeError, ValueError):
+            self.steering_hwnd = 0
         # Only physical input on this rect (the agent's display) halts the agent, so the
         # user keeps working on other displays during a run. None: input anywhere halts.
         self.region: Rect | None = None
@@ -542,6 +546,28 @@ class HookThread:
         self._thread = None
 
     # WinEvent: hwnd-level events only (idObject == OBJID_WINDOW), top-level for "window".
+    def _steering_overlay_rect(self) -> Rect | None:
+        """Rectangle of Nyx's own floating HUD, so editing it is not mistaken for takeover."""
+        if not self.steering_hwnd:
+            return None
+        try:
+            return window_rect(wt.HWND(self.steering_hwnd))
+        except Exception:
+            return None
+
+    def _steering_overlay_focused(self) -> bool:
+        """Whether keyboard focus is on Nyx itself rather than the controlled app."""
+        if not self.steering_hwnd:
+            return False
+        try:
+            fg = user32.GetForegroundWindow()
+            root = user32.GetAncestor(fg, GA_ROOT) if fg else None
+            fg_value = int(getattr(fg, "value", fg) or 0)
+            root_value = int(getattr(root, "value", root) or 0)
+            return self.steering_hwnd in (fg_value, root_value)
+        except Exception:
+            return False
+
     def _on_winevent(self, _hook, event, hwnd, id_object, _id_child, _thread, _time):
         if not hwnd:
             return
@@ -564,7 +590,10 @@ class HookThread:
             if not info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) and not own_pen_event(info.dwExtraInfo):
                 pt = (info.pt.x, info.pt.y)
                 import bg_input
-                if bg_input.enabled() and os.environ.get("SLIP_BG_IGNORE_INPUT", "1") != "0":
+                hud_rect = self._steering_overlay_rect()
+                if hud_rect is not None and _inside(pt, hud_rect):
+                    self._drift.anchor = pt
+                elif bg_input.enabled() and os.environ.get("SLIP_BG_IGNORE_INPUT", "1") != "0":
                     # Background mode: the user's own mouse is never a takeover (12-18: runs on the
                     # main monitor halted mid-step whenever Kryzern moved his mouse).
                     pass
@@ -610,6 +639,7 @@ class HookThread:
             if physical and is_takeover("key", wparam) and info.vkCode == 0x7B:
                 self.bus.feed_override("stop")
             elif (physical and is_takeover("key", wparam) and self._counts_now()
+                    and not self._steering_overlay_focused()
                     and not (__import__("bg_input").enabled() and os.environ.get("SLIP_BG_IGNORE_INPUT", "1") != "0")
                     and (self.region is None or keyboard_counts(_foreground_rect(), self.region))):
                 self.bus.feed_override("key")

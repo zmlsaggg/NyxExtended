@@ -505,6 +505,7 @@ impl App {
             .arg("--timeout")
             .arg(if voice { "900" } else { "240" })
             .env("PYTHONIOENCODING", "utf-8")
+            .env("NYX_STEERING_HWND", format!("{}", self.hwnd.0 as isize))
             .env("SLIP_CURSOR_GLIDE", match self.mouse_speed.as_str() {
                 "Slow" => "2.0",
                 "Fast" => "0.65",
