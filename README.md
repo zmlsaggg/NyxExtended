@@ -192,6 +192,11 @@ This project is based on **[Nyx by Kryzern](https://github.com/Kryzern/Nyx)**. T
 - Upstream repository: [Kryzern/Nyx](https://github.com/Kryzern/Nyx)
 - This fork: [zmlsaggg/NyxExtended](https://github.com/zmlsaggg/NyxExtended)
 
+Community inspiration: the interactive choice prompt and reconnect handoff were adapted from
+[@cristif4in's Nyx fork](https://github.com/cristif4in/Nyx); the opt-in project-notes pattern was
+inspired by [@verziqp-ops's Nyx enhancements](https://github.com/verziqp-ops/Nyx/pull/1).
+Thanks to both for sharing their experiments.
+
 ## License
 
 The upstream repository currently does not declare a license. Until licensing is clarified upstream, do not assume that this fork grants additional rights to redistribute or relicense upstream code. See the [original repository](https://github.com/Kryzern/Nyx) for the source project's current licensing status.

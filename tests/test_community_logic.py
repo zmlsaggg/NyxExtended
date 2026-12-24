@@ -1,0 +1,108 @@
+"""Regression tests for community-inspired choice, reconnect and project-memory logic."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import queue
+import tempfile
+import unittest
+
+import sys as _sys
+import pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "nyx"))
+
+import context_memory
+import v2_stream
+
+
+class UserChoiceTests(unittest.TestCase):
+    def test_question_is_bounded_and_choices_are_unique(self):
+        question, choices = v2_stream.normalize_user_question({
+            "question": " Which app should I use? ",
+            "choices": ["Browser", "Browser", "Desktop app", "Other", "Ignored"],
+        })
+        self.assertEqual(question, "Which app should I use?")
+        self.assertEqual(choices, ["Browser", "Desktop app", "Other"])
+
+    def test_invalid_or_ambiguous_choice_list_is_refused(self):
+        for args in (
+            {"question": "Pick", "choices": ["Only one"]},
+            {"question": "", "choices": ["A", "B"]},
+            {"question": "Pick", "choices": ["A", "a"]},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                v2_stream.normalize_user_question(args)
+
+    def test_live_config_registers_question_tool(self):
+        names = [item["name"] for item in v2_stream.stream_live_config("test")[
+            "tools"][0]["function_declarations"]]
+        self.assertIn("ask_user", names)
+        self.assertIn("project_memory", names)
+
+    def test_choice_wait_returns_only_a_listed_answer(self):
+        answers: queue.Queue[str] = queue.Queue()
+        answers.put("not in the list")
+        answers.put("Browser")
+        got = asyncio.run(v2_stream.wait_for_user_choice(
+            ["Browser", "Desktop app"], timeout_s=1, answers=answers))
+        self.assertEqual(got, "Browser")
+
+    def test_choice_wait_can_be_cancelled(self):
+        answers: queue.Queue[str] = queue.Queue()
+        got = asyncio.run(v2_stream.wait_for_user_choice(
+            ["Yes", "No"], timeout_s=1, cancelled=lambda: True, answers=answers))
+        self.assertIsNone(got)
+
+
+class ReconnectTests(unittest.TestCase):
+    def test_reconnect_note_restates_original_goal_and_progress(self):
+        note = v2_stream.reconnect_note({
+            "goal": "Finish the spreadsheet and save it",
+            "steps": ["opened Excel", "filled totals"],
+            "checklist": [
+                {"part": "fill totals", "state": "done"},
+                {"part": "save the workbook", "state": "todo"},
+            ],
+        })
+        self.assertIn("Finish the spreadsheet and save it", note)
+        self.assertIn("opened Excel; filled totals", note)
+        self.assertIn("save the workbook", note)
+        self.assertIn("do not repeat completed actions", note)
+
+    def test_reconnect_uses_fallback_when_snapshot_has_no_goal(self):
+        note = v2_stream.reconnect_note({"steps": []}, "Original task")
+        self.assertIn("Original task", note)
+
+
+class ProjectMemoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db = Path(self.temp.name) / "context.sqlite3"
+
+    def test_project_facts_are_isolated_and_updated(self):
+        context_memory.run("remember", "PEEPCASE", "api route", "The backend uses /api/v2.", self.db)
+        context_memory.run("remember", "VYNAR", "api route", "The game server uses SpacetimeDB.", self.db)
+        context_memory.run("remember", "PEEPCASE", "api route", "The public API starts at /api.", self.db)
+        notes = context_memory.run("recall", "PEEPCASE", db_path=self.db)
+        self.assertEqual(notes["items"], [{"key": "api route", "text": "The public API starts at /api."}])
+        other = context_memory.run("recall", "VYNAR", db_path=self.db)
+        self.assertEqual(other["items"][0]["text"], "The game server uses SpacetimeDB.")
+
+    def test_forget_removes_only_the_named_fact(self):
+        context_memory.run("remember", "Nyx", "voice", "Gemini Live is the voice path.", self.db)
+        result = context_memory.run("forget", "Nyx", "voice", db_path=self.db)
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(context_memory.run("recall", "Nyx", db_path=self.db)["items"], [])
+
+    def test_secret_like_values_are_rejected(self):
+        with self.assertRaises(ValueError):
+            context_memory.run("remember", "Nyx", "key", "GEMINI_API_KEY=very-secret-value", self.db)
+
+    def test_project_names_cannot_escape_storage_scope(self):
+        with self.assertRaises(ValueError):
+            context_memory.run("remember", "../outside", "fact", "safe note", self.db)
+
+
+if __name__ == "__main__":
+    unittest.main()

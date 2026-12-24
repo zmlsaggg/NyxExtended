@@ -25,6 +25,7 @@ import types
 import io
 import json
 import os
+import queue
 import fovea
 import runlog
 import numpy as np
@@ -59,6 +60,72 @@ def _is_replayed_click_batch(actions: Sequence[Any], signature: Any, previous_si
     """A successful click batch must be re-planned against the new screen, never blindly replayed."""
     return bool(actions and signature == previous_signature and previous_changed
                 and all(getattr(action, "op", "") in ("click", "double", "right") for action in actions))
+
+
+USER_ANSWERS: queue.Queue[str] = queue.Queue()
+
+
+def normalize_user_question(args: Any) -> tuple[str, list[str]]:
+    """Validate a choice card before it reaches the native HUD."""
+    if not isinstance(args, dict):
+        raise ValueError("Question arguments must be an object")
+    question = str(args.get("question") or "").strip()[:240]
+    raw = args.get("choices")
+    if len(question) < 2 or not isinstance(raw, list):
+        raise ValueError("Provide a short question and 2-4 choices")
+    choices: list[str] = []
+    seen: set[str] = set()
+    for value in raw[:12]:
+        if not isinstance(value, str):
+            continue
+        choice = value.strip()[:48]
+        key = choice.casefold()
+        if choice and key not in seen:
+            seen.add(key)
+            choices.append(choice)
+        if len(choices) == 4:
+            break
+    if not 2 <= len(choices) <= 4:
+        raise ValueError("Provide 2-4 distinct, non-empty choices")
+    return question, choices
+
+
+async def wait_for_user_choice(
+    choices: Sequence[str], *, timeout_s: float = 300.0,
+    cancelled=lambda: False, answers: queue.Queue[str] | None = None,
+) -> str | None:
+    """Wait for a listed HUD choice; cancellation never implies consent."""
+    source = answers if answers is not None else USER_ANSWERS
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    allowed = set(choices)
+    while time.monotonic() < deadline:
+        if cancelled():
+            return None
+        left = deadline - time.monotonic()
+        try:
+            answer = await asyncio.to_thread(source.get, True, min(0.25, max(0.01, left)))
+        except queue.Empty:
+            continue
+        if isinstance(answer, str) and answer in allowed:
+            return answer
+    return None
+
+
+def reconnect_note(resume: Any, fallback_goal: str = "") -> str:
+    """Restore the original request, completed work and remaining checklist after Live reconnects."""
+    data = resume if isinstance(resume, dict) else {}
+    goal = str(data.get("goal") or fallback_goal or "").strip()
+    steps = "; ".join(str(step) for step in (data.get("steps") or [])[-15:]) or "nothing yet"
+    checklist = [dict(item) for item in (data.get("checklist") or []) if isinstance(item, dict)]
+    note = "The connection dropped in the middle of this task and was restored. "
+    if goal:
+        note += f"The original user goal is {goal!r}. "
+    note += f"Steps already taken: {steps}."
+    pending = [str(item.get("part") or item.get("item") or "") for item in checklist
+               if item.get("state") != "done"]
+    if pending:
+        note += " Still unfinished: " + "; ".join(item for item in pending if item) + "."
+    return note + " Inspect the current screen and continue from the current state; do not repeat completed actions."
 
 STREAM_INSTRUCTION = (
     "Games that capture the mouse (first-person view): aim with look at x,y (what you want "
@@ -107,6 +174,16 @@ STREAM_INSTRUCTION = (
     "do not build one curve or word from many guessed drag calls. Draw one manual shape/stroke at a time and inspect the fresh frame "
     "before choosing the next one. Select Pencil/Brush/Freehand with act before calling either drawing tool. "
     "These canvas tools are optional additions: keep using act for ordinary desktop work. "
+    "Choose one straightforward route. Prefer an already-open relevant app or browser tab; "
+    "if a website can complete the request, use the website instead of also launching its desktop app. "
+    "Continue monitoring, chatting or repeating an activity only when the user explicitly asked for it; "
+    "stop that ongoing activity when the user says stop, cancels, or gives a new task. "
+    "If a genuine preference or permission blocks the next safe step, call ask_user with 2-4 concise choices "
+    "and wait for the user's answer; do not ask about routine choices you can safely make. "
+    "project_memory is an opt-in project note store: recall only relevant notes for the named project; "
+    "remember only when the user explicitly asks to save a project fact, and never store credentials, "
+    "passwords, API keys, private audio or unrelated speech. Writes and deletes require confirmation. "
+    "After a connection restart, continue the same original goal from the current screen and preserved steps. "
     "Call done as soon as the goal is visible on screen."
 )
 if os.environ.get("SLIP_COPY_EXACT", "1") != "0":
@@ -263,6 +340,25 @@ WATCH_TOOL: dict[str, Any] = {
         "now": {"type": "STRING", "description": "what it looks like in the latest frame, short and concrete"},
         "changed": {"type": "BOOLEAN", "description": "true if now differs from your last description"},
         "minutes": {"type": "NUMBER", "description": "how long to keep watching, 1-30 (default 10)"}}},
+}
+
+ASK_USER_TOOL: dict[str, Any] = {
+    "name": "ask_user",
+    "description": "Pause a task and ask the user a specific question in the Nyx HUD. Provide 2-4 short answer choices. Use only when a real preference or permission is needed.",
+    "parameters": {"type": "OBJECT", "required": ["question", "choices"], "properties": {
+        "question": {"type": "STRING", "description": "Short, specific question"},
+        "choices": {"type": "ARRAY", "minItems": 2, "maxItems": 4,
+                    "items": {"type": "STRING", "description": "Short button label"}}}},
+}
+
+PROJECT_MEMORY_TOOL: dict[str, Any] = {
+    "name": "project_memory",
+    "description": "Read, save or forget concise user-approved facts for a named project. Saving and deleting always require confirmation.",
+    "parameters": {"type": "OBJECT", "required": ["op", "project"], "properties": {
+        "op": {"type": "STRING", "enum": ["remember", "recall", "forget"]},
+        "project": {"type": "STRING", "description": "Short project name, not a filesystem path"},
+        "key": {"type": "STRING", "description": "Short fact name, required for remember/forget"},
+        "text": {"type": "STRING", "description": "Fact to save, only when the user explicitly asked to remember it"}}},
 }
 
 PROGRESS_TOOL: dict[str, Any] = {
@@ -894,7 +990,7 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
                 "Never paste long product codes or spec lists; shorten names to what a person would say. "
                 "If the top result is not the kind of thing the user asked for, say both: the top result and "
                 "the best match for what they asked.")}
-    cfg["tools"][0]["function_declarations"] += [OPEN_APP_TOOL, WAIT_TOOL, POINT_OUT_TOOL, PROGRESS_TOOL, WATCH_TOOL]
+    cfg["tools"][0]["function_declarations"] += [OPEN_APP_TOOL, WAIT_TOOL, POINT_OUT_TOOL, PROGRESS_TOOL, WATCH_TOOL, ASK_USER_TOOL, PROJECT_MEMORY_TOOL]
     multitask_enabled = (os.environ.get("NYX_MULTITASK") == "1"
                          and os.environ.get("NYX_MULTITASK_CHILD") != "1")
     if multitask_enabled:
@@ -8038,11 +8134,9 @@ class StreamAgent:
             # Night 2026-12-16: Gemini answered 1011 "high demand" mid-task and the run died
             # after the work was half done. The new session picks up where the old one was.
             self.checklist = [dict(c) for c in resume.get("checklist") or []]
-            steps = "; ".join(resume.get("steps", [])[-15:]) or "nothing yet"
-            intro += ("\nThe connection dropped in the middle of this task and was restored. Steps you "
-                      f"already took: {steps}."
-                      + (f" Checklist so far: {self._checklist_line()}." if self.checklist else "")
-                      + " Look at the screen as it is now and continue from there; do not redo finished steps.")
+            intro += "\n" + reconnect_note(resume, goal)
+            if self.checklist:
+                intro += f" Checklist so far: {self._checklist_line()}."
             self.log(f"[resume] continuing after a dropped connection ({len(resume.get('steps', []))} steps done)")
         gn = self.grid_note() if isinstance(self.desk, DisplayDesk) else None
         if gn:
@@ -8244,6 +8338,74 @@ class StreamAgent:
                                     continue
                                 if name not in ("wait", "watch", "progress"):
                                     self._spec_done = None
+                            if name == "ask_user":
+                                try:
+                                    question, choices = normalize_user_question(_get(call, "args", None) or {})
+                                except ValueError as exc:
+                                    result = {"ok": False, "status": "invalid_question", "message": str(exc)}
+                                else:
+                                    overlay = getattr(self, "overlay", None)
+                                    if overlay is None or not hasattr(overlay, "ask"):
+                                        result = {"ok": False, "status": "unavailable",
+                                                  "message": "Interactive choice buttons are unavailable in this run. Do not assume permission for a consequential action."}
+                                    else:
+                                        while True:
+                                            try:
+                                                USER_ANSWERS.get_nowait()
+                                            except queue.Empty:
+                                                break
+                                        overlay.ask(question, choices)
+                                        self.log("[question] waiting for the user's choice")
+                                        answer = await wait_for_user_choice(
+                                            choices, timeout_s=300.0, cancelled=self._overridden)
+                                        if answer is None:
+                                            result = {"ok": False,
+                                                      "status": "halted" if self._overridden() else "no_answer",
+                                                      "message": "No choice was received. Do not assume permission; stop or explain what is needed."}
+                                        else:
+                                            overlay.show("working", "Continuing")
+                                            result = {"ok": True, "status": "user_chose", "answer": answer,
+                                                      "message": f"The user chose: {answer}. Continue only within that choice."}
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                continue
+                            if name == "project_memory":
+                                args = _get(call, "args", None) or {}
+                                args = args if isinstance(args, dict) else {}
+                                op = str(args.get("op") or "")
+                                project_name = str(args.get("project") or "")
+                                key_name = str(args.get("key") or "")
+                                if not getattr(self.desk, "execute", False) or self.sandbox_root:
+                                    result = {"ok": False, "status": "refused",
+                                              "message": "Project memory is unavailable in preview or sandbox mode."}
+                                elif op in ("remember", "forget"):
+                                    prompt = ("Save" if op == "remember" else "Forget") + (
+                                        f" project note '{key_name[:64]}' in '{project_name[:64]}'?"
+                                    )
+                                    if not await self._confirm(prompt):
+                                        result = {"ok": False, "status": "permission_denied",
+                                                  "message": "The project note was not changed."}
+                                    else:
+                                        import context_memory
+                                        try:
+                                            result = {"ok": True, **await asyncio.to_thread(
+                                                context_memory.run, op, project_name, key_name,
+                                                str(args.get("text") or ""))}
+                                        except Exception as exc:
+                                            result = {"ok": False, "status": "error", "reason": str(exc)[:220]}
+                                elif op == "recall":
+                                    import context_memory
+                                    try:
+                                        result = {"ok": True, **await asyncio.to_thread(
+                                            context_memory.run, op, project_name, key_name, "")}
+                                    except Exception as exc:
+                                        result = {"ok": False, "status": "error", "reason": str(exc)[:220]}
+                                else:
+                                    result = {"ok": False, "status": "invalid_operation"}
+                                self.log(f"[memory] {op or 'unknown'} · {project_name[:64]} · {key_name[:64]}")
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                continue
                             if name == "next_task":
                                 args = _get(call, "args", None) or {}
                                 task = str(args.get("task") or "").strip() if isinstance(args, dict) else ""
@@ -8908,6 +9070,13 @@ class StdoutStatus:
                     on_stop()
                 elif cmd in ("mute", "unmute") and self.on_mute is not None:
                     self.on_mute(cmd == "mute")
+                elif cmd.startswith("choice:"):
+                    try:
+                        choice = json.loads(cmd[7:])
+                        if isinstance(choice, str) and choice.strip():
+                            USER_ANSWERS.put_nowait(choice)
+                    except (ValueError, queue.Full):
+                        pass
                 elif cmd.startswith("text "):
                     text = cmd[5:].strip()
                     if not text:
@@ -8934,6 +9103,11 @@ class StdoutStatus:
     def show(self, state: str | None = None, caption: str | None = None) -> None:
         msg = {k: v for k, v in (("state", state), ("caption", caption)) if v is not None}
         print("@@status " + json.dumps(msg), flush=True)
+
+    def ask(self, question: str, choices: list[str]) -> None:
+        print("@@status " + json.dumps(
+            {"state": "question", "question": question, "choices": choices},
+            ensure_ascii=False), flush=True)
 
     def close(self, delay: float = 0.0) -> None:
         pass
@@ -9338,7 +9512,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                     raise
                 a = locals().get("agent")
                 if a is not None:
-                    resume = {"checklist": list(getattr(a, "checklist", []) or []),
+                    resume = {"goal": str(getattr(a, "goal", "") or getattr(a, "_task_words", "") or args.goal or "").strip(),
+                              "checklist": list(getattr(a, "checklist", []) or []),
                               "steps": list(getattr(a, "done_steps", []) or [])}
                     spent["tokens"] += getattr(a, "tokens", 0) or 0
                     spent["calls"] += len(getattr(a, "done_steps", []) or [])
