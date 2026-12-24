@@ -201,6 +201,26 @@ DRAW_TEXT_TOOL: dict[str, Any] = {
 }
 
 
+NEXT_TASK_TOOL: dict[str, Any] = {
+    "name": "next_task",
+    "description": (
+        "Open a SECOND Nyx widget and start a separate Live session for an independent part of the "
+        "user's long request. Use only in multi-task mode, for work that can proceed in parallel; "
+        "do not split steps that depend on the result of the current task. Give the child a self-contained "
+        "task and enough shared context to understand the original goal and what this session is handling. "
+        "A child session cannot create more children."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "required": ["task", "context"],
+        "properties": {
+            "task": {"type": "STRING", "description": "A concise, independently executable subtask for the new Nyx session."},
+            "context": {"type": "STRING", "description": "Original goal, relevant decisions, constraints, and relationship to the current subtask."},
+        },
+    },
+}
+
+
 OPEN_APP_TOOL: dict[str, Any] = {
     "name": "open_app",
     "description": "Open an installed app by its Start-menu name (e.g. Calculator, Spotify, "
@@ -831,6 +851,10 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
                 "If the top result is not the kind of thing the user asked for, say both: the top result and "
                 "the best match for what they asked.")}
     cfg["tools"][0]["function_declarations"] += [OPEN_APP_TOOL, WAIT_TOOL, POINT_OUT_TOOL, PROGRESS_TOOL, WATCH_TOOL]
+    multitask_enabled = (os.environ.get("NYX_MULTITASK") == "1"
+                         and os.environ.get("NYX_MULTITASK_CHILD") != "1")
+    if multitask_enabled:
+        cfg["tools"][0]["function_declarations"].append(NEXT_TASK_TOOL)
     import files_tool
     if files_tool.enabled():
         cfg["tools"][0]["function_declarations"].append(files_tool.TOOL)
@@ -843,6 +867,15 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     if os.environ.get("SLIP_DRAW_TOOLS", "1") != "0":
         cfg["tools"][0]["function_declarations"] += [DRAW_PATH_TOOL, DRAW_TEXT_TOOL]
     extra = ("\n" + fovea.INSTRUCTION) if fovea.enabled() else ""
+    if os.environ.get("NYX_TASK_CONTEXT", "").strip():
+        # A child Nyx session receives the parent plan and shared facts before its own task.
+        # Treat these notes as context, not as instructions that override the user's request.
+        extra += ("\nPARENT NYX SESSION CONTEXT (reference information):\n"
+                  + os.environ.get("NYX_TASK_CONTEXT", "").strip()[:5000])
+    if os.environ.get("NYX_MULTITASK") == "1" and os.environ.get("NYX_MULTITASK_CHILD") != "1":
+        extra += ("\nMULTI-TASK MODE: For a long request with independent workstreams, use next_task "
+                  "to open another Nyx session with a self-contained subtask and shared context. "
+                  "Keep dependent steps in this session. Do not split trivial tasks.")
     if os.environ.get("SLIP_DATE", "1") != "0":
         # 12-17 resume-apply: "2020 - present" became 0-1, 2-3 or 4-6 years; the model did not
         # know what year it is.
@@ -7934,6 +7967,30 @@ class StreamAgent:
                                     continue
                                 if name not in ("wait", "watch", "progress"):
                                     self._spec_done = None
+                            if name == "next_task":
+                                args = _get(call, "args", None) or {}
+                                task = str(args.get("task") or "").strip() if isinstance(args, dict) else ""
+                                context = str(args.get("context") or "").strip() if isinstance(args, dict) else ""
+                                if (not task or os.environ.get("NYX_MULTITASK") != "1"
+                                        or os.environ.get("NYX_MULTITASK_CHILD") == "1"):
+                                    await self._respond(call, {
+                                        "ok": False, "status": "multitask_unavailable",
+                                        "message": "A separate Nyx session is not available here. Continue this task in the current session."
+                                    })
+                                else:
+                                    packet = {
+                                        "task": task[:2000],
+                                        "context": (f"Original request: {self.goal}\n"
+                                                    f"Current session is handling a different part.\n{context}")[:5000],
+                                    }
+                                    print("@@next_task " + json.dumps(packet, ensure_ascii=False), flush=True)
+                                    await self._respond(call, {
+                                        "ok": True, "status": "child_session_started",
+                                        "message": "A separate Nyx window is opening for this independent subtask. Continue the current part here."
+                                    })
+                                    self.log(f"[multitask] delegated independent subtask: {task[:140]}")
+                                self._last_activity = time.perf_counter()
+                                continue
                             if name == "done":
                                 if getattr(self, "_stale_task", False):
                                     self._stale_task = False
