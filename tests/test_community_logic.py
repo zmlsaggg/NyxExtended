@@ -119,6 +119,33 @@ class ProjectMemoryTests(unittest.TestCase):
             context_memory.run("remember", "../outside", "fact", "safe note", self.db)
 
 
+class SteeringQueueTests(unittest.TestCase):
+    def make_agent(self, maxsize: int = 2):
+        agent = object.__new__(v2_stream.StreamAgent)
+        agent._steer_queue = asyncio.Queue(maxsize=maxsize)
+        return agent
+
+    def test_queue_normalizes_whitespace_and_bounds_message(self):
+        agent = self.make_agent()
+        self.assertTrue(agent.queue_steer("  change\\n  the   chosen file  "))
+        self.assertEqual(agent._steer_queue.get_nowait(), "change the chosen file")
+        self.assertTrue(agent.queue_steer("x" * 2000))
+        self.assertEqual(len(agent._steer_queue.get_nowait()), 1600)
+
+    def test_queue_drops_empty_messages(self):
+        agent = self.make_agent()
+        self.assertFalse(agent.queue_steer("  \\n  "))
+        self.assertTrue(agent._steer_queue.empty())
+
+    def test_newest_updates_replace_oldest_when_queue_is_full(self):
+        agent = self.make_agent(maxsize=2)
+        self.assertTrue(agent.queue_steer("first"))
+        self.assertTrue(agent.queue_steer("second"))
+        self.assertTrue(agent.queue_steer("third"))
+        self.assertEqual(agent._steer_queue.get_nowait(), "second")
+        self.assertEqual(agent._steer_queue.get_nowait(), "third")
+
+
 class LivePreferencesTests(unittest.TestCase):
     def test_mouse_speed_presets_and_numeric_limits(self):
         self.assertEqual(live_preferences.mouse_speed_factor("Slow"), 2.0)
