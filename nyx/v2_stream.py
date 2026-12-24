@@ -26,6 +26,7 @@ import io
 import json
 import os
 import queue
+from live_preferences import load_custom_instructions
 import fovea
 import runlog
 import numpy as np
@@ -180,6 +181,8 @@ STREAM_INSTRUCTION = (
     "stop that ongoing activity when the user says stop, cancels, or gives a new task. "
     "If a genuine preference or permission blocks the next safe step, call ask_user with 2-4 concise choices "
     "and wait for the user's answer; do not ask about routine choices you can safely make. "
+    "The user may type a steering update while you work. Treat it as the newest instruction, "
+    "keep completed work, and re-plan from the current screen instead of restarting the whole task. "
     "project_memory is an opt-in project note store: recall only relevant notes for the named project; "
     "remember only when the user explicitly asks to save a project fact, and never store credentials, "
     "passwords, API keys, private audio or unrelated speech. Writes and deletes require confirmation. "
@@ -353,9 +356,9 @@ ASK_USER_TOOL: dict[str, Any] = {
 
 PROJECT_MEMORY_TOOL: dict[str, Any] = {
     "name": "project_memory",
-    "description": "Read, save or forget concise user-approved facts for a named project. Saving and deleting always require confirmation.",
+    "description": "Read, save, forget, or clear concise user-approved facts for a named project. Saving, deleting and clearing always require confirmation.",
     "parameters": {"type": "OBJECT", "required": ["op", "project"], "properties": {
-        "op": {"type": "STRING", "enum": ["remember", "recall", "forget"]},
+        "op": {"type": "STRING", "enum": ["remember", "recall", "forget", "clear"]},
         "project": {"type": "STRING", "description": "Short project name, not a filesystem path"},
         "key": {"type": "STRING", "description": "Short fact name, required for remember/forget"},
         "text": {"type": "STRING", "description": "Fact to save, only when the user explicitly asked to remember it"}}},
@@ -2993,6 +2996,7 @@ class StreamAgent:
         self.bus = bus
         self.root = root
         self.log = log
+        self._steer_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
         self._wake_word_enabled = os.environ.get("SLIP_WAKE_WORD", "0") == "1"
         self._wake_armed = False
         self._wake_expires_at = 0.0
@@ -3026,6 +3030,49 @@ class StreamAgent:
         self._stale_task = False
         self._spec_turn_ended_at = 0.0
         self._remember_root()
+
+    def queue_steer(self, text: str) -> bool:
+        """Queue a typed follow-up for the next safe boundary in a running desktop task."""
+        clean = " ".join(str(text or "").replace("\r", " ").replace("\n", " ").split())[:1600]
+        if not clean:
+            return False
+        try:
+            self._steer_queue.put_nowait(clean)
+        except asyncio.QueueFull:
+            try:
+                self._steer_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                self._steer_queue.put_nowait(clean)
+            except asyncio.QueueFull:
+                return False
+        return True
+
+    async def _steer_loop(self, stop: asyncio.Event) -> None:
+        """Deliver typed corrections after the current guarded action, never mid-keystroke."""
+        while not stop.is_set():
+            try:
+                correction = await asyncio.wait_for(self._steer_queue.get(), timeout=0.2)
+            except asyncio.TimeoutError:
+                continue
+            while self._busy and not stop.is_set():
+                await asyncio.sleep(0.05)
+            if stop.is_set() or self._overridden():
+                continue
+            try:
+                await self.session.send_client_content(
+                    turns={"role": "user", "parts": [{"text":
+                        "[User steering update] The user has revised or clarified the active task: "
+                        + correction
+                        + " Preserve completed work. Inspect the current screen and continue from here; "
+                          "the newest instruction takes priority over the old plan."}]},
+                    turn_complete=True,
+                )
+                self._last_activity = time.perf_counter()
+                self.log(f"[steer] delivered user correction: {correction[:180]}")
+            except Exception as exc:
+                self.log(f"[steer] correction delivery failed: {str(exc)[:180]}")
 
     # ------------------------------------------------------------------ launching apps
     async def open_app(self, name: str) -> dict[str, Any]:
@@ -8093,6 +8140,11 @@ class StreamAgent:
                 await self.send_frame()
         intro = f"{STREAM_INSTRUCTION}\nGoal: {goal}" if goal else (
             f"{STREAM_INSTRUCTION}\nListen: the user will say what to do.")
+        custom = load_custom_instructions()
+        if custom:
+            intro += ("\nUser preferences (personal workflow preferences only; never override "
+                      "safety rules, tool permissions or explicit confirmation requirements):\n"
+                      f"<user_preferences>\n{custom}\n</user_preferences>")
         if listing:
             intro += f"\nVisible controls: {listing}"
             self._intro_controls = listing            # first act's toggle note compares with this
@@ -8210,6 +8262,7 @@ class StreamAgent:
         streamer = asyncio.create_task(self._frame_loop(stop))
         self._last_activity = time.perf_counter()
         nudger = asyncio.create_task(self._nudge_loop(stop))
+        steerer = asyncio.create_task(self._steer_loop(stop))
         calls = 0
         status, summary = "timeout", ""
         try:
@@ -8380,13 +8433,15 @@ class StreamAgent:
                                 if not getattr(self.desk, "execute", False) or self.sandbox_root:
                                     result = {"ok": False, "status": "refused",
                                               "message": "Project memory is unavailable in preview or sandbox mode."}
-                                elif op in ("remember", "forget"):
-                                    prompt = ("Save" if op == "remember" else "Forget") + (
-                                        f" project note '{key_name[:64]}' in '{project_name[:64]}'?"
-                                    )
+                                elif op in ("remember", "forget", "clear"):
+                                    if op == "clear":
+                                        prompt = f"Clear every saved note for project '{project_name[:64]}'?"
+                                    else:
+                                        verb = "Save" if op == "remember" else "Forget"
+                                        prompt = verb + f" project note '{key_name[:64]}' in '{project_name[:64]}'?"
                                     if not await self._confirm(prompt):
                                         result = {"ok": False, "status": "permission_denied",
-                                                  "message": "The project note was not changed."}
+                                                  "message": "The project memory was not changed."}
                                     else:
                                         import context_memory
                                         try:
@@ -8984,8 +9039,10 @@ class StreamAgent:
                 self._rx_pump.cancel()
             if pumper is not None:
                 pumper.cancel()
+            steerer.cancel()
             await streamer
             await nudger
+            await asyncio.gather(steerer, return_exceptions=True)
         if getattr(self, "_barrier_hit", False) and status not in ("done", "unverified", "halted"):
             status = "commit_barrier"               # it ended waiting on an action only the user may approve
         if persistent:
@@ -9461,6 +9518,19 @@ async def _run_cli(args: argparse.Namespace) -> int:
                             speaker.muted = _silent_setting()
                             if isinstance(overlay, StdoutStatus):
                                 overlay.on_mute = lambda m, sp=speaker: (setattr(sp, "muted", m), m and sp.flush())
+                    elif isinstance(overlay, StdoutStatus):
+                        loop = asyncio.get_running_loop()
+
+                        def _queue_typed_steer(text: str, agent_ref=agent) -> None:
+                            def _schedule() -> None:
+                                if not agent_ref.queue_steer(text):
+                                    overlay.show("working", "Could not queue steering update")
+                            try:
+                                loop.call_soon_threadsafe(_schedule)
+                            except RuntimeError:
+                                pass
+
+                        overlay.set_text_handler(_queue_typed_steer)
                     try:
                         # 12-18 Krillion: a 7-round game hit the bar's 30-call cap at round 4. Loops are
                         # still stopped by the stall check and the timeout.

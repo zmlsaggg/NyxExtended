@@ -21,8 +21,10 @@ import os
 # Filming switches (12-19 launch video): SLIP_CURSOR_SCALE draws the cursor bigger (2 on a 4K
 # screen at 100%), SLIP_CURSOR_GLIDE slows its glides, and with a glide set the cursor arrives
 # before it clicks, so the page never reacts ahead of it.
+from live_preferences import mouse_speed_factor
+
 K = max(1.0, float(os.environ.get("SLIP_CURSOR_SCALE") or 1))
-GLIDE = max(1.0, float(os.environ.get("SLIP_CURSOR_GLIDE") or 1))
+GLIDE = mouse_speed_factor(os.environ.get("SLIP_CURSOR_GLIDE") or "Normal")
 # SLIP_CURSOR_RAISE (default on): put the cursor back on top each time it appears, so another
 # always-on-top window (a pinned app, a recorder's frame) can never cover it.
 RAISE = os.environ.get("SLIP_CURSOR_RAISE", "1") != "0"

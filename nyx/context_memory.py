@@ -39,7 +39,7 @@ def _fact(value: str) -> str:
 
 def run(op: str, project: str, key: str = "", text: str = "", db_path: str | Path | None = None) -> dict:
     """Remember, recall or forget an explicitly approved project fact."""
-    if op not in ("remember", "recall", "forget"):
+    if op not in ("remember", "recall", "forget", "clear"):
         raise ValueError("Unsupported memory operation")
     project = _label(project, "project")
     db_file = Path(db_path) if db_path is not None else _default_db()
@@ -50,7 +50,7 @@ def run(op: str, project: str, key: str = "", text: str = "", db_path: str | Pat
         raise PermissionError("Memory database symlinks are refused")
     if op in ("remember", "forget"):
         key = _label(key, "key")
-    elif key:
+    elif op == "recall" and key:
         key = _label(key, "key")
 
     db = sqlite3.connect(db_file, timeout=3)
@@ -62,6 +62,11 @@ def run(op: str, project: str, key: str = "", text: str = "", db_path: str | Pat
                 "(project TEXT NOT NULL, key TEXT NOT NULL, fact TEXT NOT NULL, "
                 "PRIMARY KEY(project, key))"
             )
+            if op == "clear":
+                removed = db.execute(
+                    "DELETE FROM project_facts WHERE project=?", (project,)
+                ).rowcount
+                return {"status": "cleared", "project": project, "removed": removed}
             if op == "remember":
                 fact = _fact(text)
                 db.execute(

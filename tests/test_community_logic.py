@@ -12,6 +12,7 @@ import pathlib as _pl
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "nyx"))
 
 import context_memory
+import live_preferences
 import v2_stream
 
 
@@ -101,6 +102,14 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual(result["removed"], 1)
         self.assertEqual(context_memory.run("recall", "Nyx", db_path=self.db)["items"], [])
 
+    def test_clear_removes_only_the_selected_project(self):
+        context_memory.run("remember", "PEEPCASE", "route", "Use /api.", self.db)
+        context_memory.run("remember", "VYNAR", "server", "Use SpacetimeDB.", self.db)
+        cleared = context_memory.run("clear", "PEEPCASE", db_path=self.db)
+        self.assertEqual(cleared["removed"], 1)
+        self.assertEqual(context_memory.run("recall", "PEEPCASE", db_path=self.db)["items"], [])
+        self.assertEqual(len(context_memory.run("recall", "VYNAR", db_path=self.db)["items"]), 1)
+
     def test_secret_like_values_are_rejected(self):
         with self.assertRaises(ValueError):
             context_memory.run("remember", "Nyx", "key", "GEMINI_API_KEY=very-secret-value", self.db)
@@ -108,6 +117,60 @@ class ProjectMemoryTests(unittest.TestCase):
     def test_project_names_cannot_escape_storage_scope(self):
         with self.assertRaises(ValueError):
             context_memory.run("remember", "../outside", "fact", "safe note", self.db)
+
+
+class SteeringQueueTests(unittest.TestCase):
+    def make_agent(self, maxsize: int = 2):
+        agent = object.__new__(v2_stream.StreamAgent)
+        agent._steer_queue = asyncio.Queue(maxsize=maxsize)
+        return agent
+
+    def test_queue_normalizes_whitespace_and_bounds_message(self):
+        agent = self.make_agent()
+        self.assertTrue(agent.queue_steer("  change   the   chosen file  "))
+        self.assertEqual(agent._steer_queue.get_nowait(), "change the chosen file")
+        self.assertTrue(agent.queue_steer("x" * 2000))
+        self.assertEqual(len(agent._steer_queue.get_nowait()), 1600)
+
+    def test_queue_drops_empty_messages(self):
+        agent = self.make_agent()
+        self.assertFalse(agent.queue_steer("      "))
+        self.assertTrue(agent._steer_queue.empty())
+
+    def test_newest_updates_replace_oldest_when_queue_is_full(self):
+        agent = self.make_agent(maxsize=2)
+        self.assertTrue(agent.queue_steer("first"))
+        self.assertTrue(agent.queue_steer("second"))
+        self.assertTrue(agent.queue_steer("third"))
+        self.assertEqual(agent._steer_queue.get_nowait(), "second")
+        self.assertEqual(agent._steer_queue.get_nowait(), "third")
+
+
+class LivePreferencesTests(unittest.TestCase):
+    def test_mouse_speed_presets_and_numeric_limits(self):
+        self.assertEqual(live_preferences.mouse_speed_factor("Slow"), 2.0)
+        self.assertEqual(live_preferences.mouse_speed_factor("Normal"), 1.0)
+        self.assertEqual(live_preferences.mouse_speed_factor("Fast"), 0.65)
+        self.assertEqual(live_preferences.mouse_speed_factor("0.1"), 0.45)
+        self.assertEqual(live_preferences.mouse_speed_factor("9"), 3.0)
+        self.assertEqual(live_preferences.mouse_speed_factor("unexpected"), 1.0)
+
+    def test_custom_instructions_are_bounded_and_read_from_explicit_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "custom_instructions.md"
+            file.write_text("Prefer concise answers. Keep the desktop theme dark.", encoding="utf-8")
+            self.assertEqual(
+                live_preferences.load_custom_instructions(file),
+                "Prefer concise answers. Keep the desktop theme dark.",
+            )
+            self.assertLessEqual(len(live_preferences.load_custom_instructions(file, limit=12)), 12)
+
+    def test_custom_instructions_ignore_missing_and_oversized_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "missing.md"
+            self.assertEqual(live_preferences.load_custom_instructions(file), "")
+            file.write_text("x" * 17000, encoding="utf-8")
+            self.assertEqual(live_preferences.load_custom_instructions(file), "")
 
 
 if __name__ == "__main__":
