@@ -148,6 +148,7 @@ struct Shared {
     pending_text: Vec<String>,
     proc: Option<Child>,
     warm: Option<(isize, Child)>,
+    multi_spawned: usize,
 }
 
 const KEY_SLOTS: &[(&str, &str, &str)] = &[
@@ -188,6 +189,8 @@ struct App {
     hwnd: HWND,
     gfx: Gfx,
     dpi: f32,
+    base_dpi: f32,
+    widget_scale: f32,
     pos: (i32, i32),
     t0: Instant,
     last_frame: Instant,
@@ -229,6 +232,7 @@ struct App {
     skin_next_rect: Rect,
     lock_rect: Rect,
     resize_rect: Rect,
+    resize_corners: [Rect; 4],
     settings_rect: Rect,
     orb_radius: f32,
     locked: bool,
@@ -497,6 +501,7 @@ impl App {
             .env("PYTHONIOENCODING", "utf-8")
             .env("SLIP_ALLOW_USER_CLICKS", if self.allow_user_clicks { "1" } else { "0" })
             .env("SLIP_WAKE_WORD", if voice && self.wake_word { "1" } else { "0" })
+            .env("NYX_MULTITASK", if self.multi_window && !self.is_multi_child { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -535,6 +540,15 @@ impl App {
                 parts.push([((r.x - pad) * s).floor() as i32, ((r.y - pad) * s).floor() as i32,
                             ((r.x + r.w + pad) * s).ceil() as i32, ((r.y + r.h + pad) * s).ceil() as i32,
                             rad, ellipse as i32]);
+            }
+        }
+        if !self.locked {
+            for r in self.resize_corners {
+                if r.w > 1.0 && r.h > 1.0 {
+                    parts.push([(r.x * s).floor() as i32, (r.y * s).floor() as i32,
+                                ((r.x + r.w) * s).ceil() as i32, ((r.y + r.h) * s).ceil() as i32,
+                                4, 0]);
+                }
             }
         }
         let key: Vec<i32> = parts.iter().flatten().copied().collect();
@@ -673,6 +687,7 @@ impl App {
             .unwrap_or(serde_json::json!({}));
         v["widget_locked"] = self.locked.into();
         v["orb_radius"] = self.orb_radius.into();
+        v["widget_scale"] = self.widget_scale.into();
         v["repeat_enabled"] = self.repeat_enabled.into();
         v["bg_style"] = self.bg_style.clone().into();
         v["multi_window"] = self.multi_window.into();
@@ -686,20 +701,9 @@ impl App {
     }
 
     fn sync_multi_windows(&mut self) {
-        if self.is_multi_child { return; }
-        if self.multi_window {
-            if self.multi_children.is_empty() {
-                if let Ok(exe) = std::env::current_exe() {
-                    for slot in 1..=2 {
-                        let mut cmd = Command::new(&exe);
-                        cmd.env("NYX_MULTITASK_CHILD", "1")
-                            .env("NYX_WIDGET_STACK_INDEX", slot.to_string())
-                            .creation_flags(CREATE_NO_WINDOW);
-                        if let Ok(child) = cmd.spawn() { self.multi_children.push(child); }
-                    }
-                }
-            }
-        } else {
+        // Multi-task mode is demand-driven: a second Nyx window is created only
+        // when the Live agent explicitly splits off an independent subtask.
+        if !self.multi_window {
             for child in self.multi_children.drain(..) {
                 kill_tree(child.id());
             }
@@ -1128,7 +1132,44 @@ impl App {
                     if let Some(ref mut f) = log_file {
                         let _ = writeln!(f, "{line}");
                     }
-                    if let Some(rest) = line.strip_prefix("@@status ") {
+                    if let Some(rest) = line.strip_prefix("@@next_task ") {
+                        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(rest) {
+                            let task = payload.get("task").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                            let context = payload.get("context").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            if !task.is_empty() {
+                                let permitted = {
+                                    let mut sh = shared.lock().unwrap();
+                                    if sh.multi_spawned < 2 {
+                                        sh.multi_spawned += 1;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if permitted {
+                                    let launched = std::env::current_exe().ok().and_then(|exe| {
+                                        Command::new(exe)
+                                            .env("NYX_MULTITASK_CHILD", "1")
+                                            .env("NYX_INITIAL_TASK", task.chars().take(2000).collect::<String>())
+                                            .env("NYX_TASK_CONTEXT", context.chars().take(5000).collect::<String>())
+                                            .creation_flags(CREATE_NO_WINDOW)
+                                            .spawn().ok()
+                                    });
+                                    if let Some(child) = launched {
+                                        if let Some(ref mut f) = log_file {
+                                            let _ = writeln!(f, "[multitask] opened Nyx child pid={} task={}", child.id(), task.chars().take(120).collect::<String>());
+                                        }
+                                    } else {
+                                        if let Some(ref mut f) = log_file {
+                                            let _ = writeln!(f, "[multitask] failed to launch child for task={}", task.chars().take(120).collect::<String>());
+                                        }
+                                    }
+                                } else if let Some(ref mut f) = log_file {
+                                    let _ = writeln!(f, "[multitask] child limit reached; ignored task={}", task.chars().take(120).collect::<String>());
+                                }
+                            }
+                        }
+                    } else if let Some(rest) = line.strip_prefix("@@status ") {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
                             if let Some(cap) = v.get("caption").and_then(|x| x.as_str()) {
                                 let st = v.get("state").and_then(|x| x.as_str()).unwrap_or("");
@@ -1523,6 +1564,18 @@ impl App {
                 self.cap_rect = Rect::default();
             }
         }
+        let panel_bottom = if self.cap_rect.h > 0.0 {
+            self.cap_rect.y + self.cap_rect.h
+        } else {
+            self.pill_rect.y + self.pill_rect.h
+        };
+        let corner = 18.0;
+        self.resize_corners = [
+            Rect::new(pill_x - 8.0, PILL_Y - 8.0, corner, corner), // top-left
+            Rect::new(pill_x + PILL_W - corner + 8.0, PILL_Y - 8.0, corner, corner), // top-right
+            Rect::new(pill_x - 8.0, panel_bottom - corner + 8.0, corner, corner), // bottom-left
+            Rect::new(pill_x + PILL_W - corner + 8.0, panel_bottom - corner + 8.0, corner, corner), // bottom-right
+        ];
         let settings_rows = self.settings_rows.clone();
         let settings_cur = self.settings.as_ref().map(|s| (s.2.clone(), s.3.clone(), s.4.clone(), s.5.clone()));
         let cap_bottom = self.cap_rect.y + self.cap_rect.h;
@@ -1737,6 +1790,13 @@ impl App {
                 g.fill_round(Rect::new(scx - 4.5, scy - 4.5, 9.0, 9.0), 1.8, Color::rgba(0.98, 0.99, 1.0, 0.96));
             }
 
+            if !self.locked {
+                for r in self.resize_corners {
+                    g.fill_round(r, 4.0, Color::rgba(1.0, 1.0, 1.0, 0.075));
+                    g.stroke_round(r, 4.0, 1.0, Color::rgba(1.0, 1.0, 1.0, 0.20));
+                }
+            }
+
             // Hairline between the prompt and what is below it, inside the one panel.
             if cap_rect.h > 0.0 {
                 g.fill_round(Rect::new(cap_rect.x + 18.0, cap_rect.y - 5.0, cap_rect.w - 36.0, 1.0), 0.5, Color::rgba(1.0, 1.0, 1.0, 0.08));
@@ -1820,12 +1880,75 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let app = &mut *ptr;
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SIZING => {
+            let rect = &mut *(lparam.0 as *mut RECT);
+            let width = (rect.right - rect.left).max(1);
+            let height = (rect.bottom - rect.top).max(1);
+            let ratio = WIN_W as f32 / WIN_H as f32;
+            match wparam.0 as u32 {
+                1 | 2 => { // left/right: keep the top edge fixed
+                    let next_h = (width as f32 / ratio).round() as i32;
+                    rect.bottom = rect.top + next_h;
+                }
+                3 | 6 => { // top/bottom: keep the left edge fixed
+                    let next_w = (height as f32 * ratio).round() as i32;
+                    rect.right = rect.left + next_w;
+                }
+                4 | 5 => { // top corners: keep the bottom edge fixed
+                    let next_h = (width as f32 / ratio).round() as i32;
+                    rect.top = rect.bottom - next_h;
+                }
+                7 | 8 => { // bottom corners: keep the top edge fixed
+                    let next_h = (width as f32 / ratio).round() as i32;
+                    rect.bottom = rect.top + next_h;
+                }
+                _ => {}
+            }
+            LRESULT(1)
+        }
+        WM_SIZE => {
+            let width = (lparam.0 & 0xFFFF) as u32;
+            let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            if width > 0 && height > 0 && wparam.0 != 1 {
+                let base_w = WIN_W as f32 * app.base_dpi / 96.0;
+                let base_h = WIN_H as f32 * app.base_dpi / 96.0;
+                let sx = width as f32 / base_w.max(1.0);
+                let sy = height as f32 / base_h.max(1.0);
+                app.widget_scale = ((sx + sy) * 0.5).clamp(0.65, 1.60);
+                app.dpi = app.base_dpi * app.widget_scale;
+                let _ = app.gfx.resize(width, height);
+                app.render();
+            }
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() {
+                app.pos = (r.left, r.top);
+            }
+            app.persist_widget_settings();
+            app.render();
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() {
+                app.pos = (r.left, r.top);
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             let sx = (lparam.0 & 0xFFFF) as i16 as i32;
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let scale = app.dpi / 96.0;
             let x = (sx - app.pos.0) as f32 / scale;
             let y = (sy - app.pos.1) as f32 / scale;
+            if !app.locked {
+                if app.resize_corners[0].contains(x, y) { return LRESULT(HTTOPLEFT as isize); }
+                if app.resize_corners[1].contains(x, y) { return LRESULT(HTTOPRIGHT as isize); }
+                if app.resize_corners[2].contains(x, y) { return LRESULT(HTBOTTOMLEFT as isize); }
+                if app.resize_corners[3].contains(x, y) { return LRESULT(HTBOTTOMRIGHT as isize); }
+            }
             if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.settings_rect.contains(x, y) {
                 LRESULT(HTCLIENT as isize)
             } else {
@@ -1838,7 +1961,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (pt.x - app.pos.0) as f32 / scale;
             let y = (pt.y - app.pos.1) as f32 / scale;
-            let id = if !app.locked && app.resize_rect.contains(x, y) {
+            let id = if !app.locked && (app.resize_corners[0].contains(x, y) || app.resize_corners[3].contains(x, y)) {
+                IDC_SIZENWSE
+            } else if !app.locked && (app.resize_corners[1].contains(x, y) || app.resize_corners[2].contains(x, y)) {
+                IDC_SIZENESW
+            } else if !app.locked && app.resize_rect.contains(x, y) {
                 IDC_SIZENWSE
             } else if !app.locked && app.orb_rect.contains(x, y) {
                 IDC_SIZEALL
@@ -2129,8 +2256,9 @@ fn main() -> windows::core::Result<()> {
         let saved_widget_pos = ui_prefs.get("widget_x").and_then(|v| v.as_i64())
             .zip(ui_prefs.get("widget_y").and_then(|v| v.as_i64()));
         let custom_pos = saved_widget_pos.is_some();
-        let locked = ui_prefs.get("widget_locked").and_then(|v| v.as_bool()).unwrap_or(true);
+        let locked = ui_prefs.get("widget_locked").and_then(|v| v.as_bool()).unwrap_or(false);
         let orb_radius = ui_prefs.get("orb_radius").and_then(|v| v.as_f64()).unwrap_or(34.0).clamp(22.0, 72.0) as f32;
+        let widget_scale = ui_prefs.get("widget_scale").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.65, 1.60) as f32;
         let repeat_enabled = ui_prefs.get("repeat_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
         let bg_style = ui_prefs.get("bg_style").and_then(|v| v.as_str())
             .filter(|s| ["Matte", "Glass", "Crystal"].contains(s)).unwrap_or("Glass").to_string();
@@ -2138,26 +2266,15 @@ fn main() -> windows::core::Result<()> {
         let allow_user_clicks = ui_prefs.get("allow_user_clicks").and_then(|v| v.as_bool()).unwrap_or(false);
         let wake_word = ui_prefs.get("wake_word").and_then(|v| v.as_bool()).unwrap_or(false);
         let is_multi_child = std::env::var("NYX_MULTITASK_CHILD").map(|v| v == "1").unwrap_or(false);
-        let stack_slot = std::env::var("NYX_WIDGET_STACK_INDEX").ok()
-            .and_then(|v| v.parse::<i32>().ok()).unwrap_or(0).clamp(0, 2);
         let mut multi_children: Vec<Child> = Vec::new();
-        if multi_window && !is_multi_child {
-            if let Ok(exe) = std::env::current_exe() {
-                for slot in 1..=2 {
-                    let mut cmd = Command::new(&exe);
-                    cmd.env("NYX_MULTITASK_CHILD", "1")
-                        .env("NYX_WIDGET_STACK_INDEX", slot.to_string())
-                        .creation_flags(CREATE_NO_WINDOW);
-                    if let Ok(child) = cmd.spawn() { multi_children.push(child); }
-                }
-            }
-        }
+        let initial_task = std::env::var("NYX_INITIAL_TASK").unwrap_or_default();
+        let base_dpi;
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = CreateWindowExW(
             ex,
             cls,
             PCWSTR(w!("Nyx").as_ptr()),
-            WS_POPUP,
+            WS_POPUP | WS_THICKFRAME,
             mr.0 + (mr.2 - mr.0 - WIN_W) / 2,
             mr.1 + 8,
             WIN_W,
@@ -2169,14 +2286,15 @@ fn main() -> windows::core::Result<()> {
         )?;
 
         // NYX_BAR_SCALE: size the bar for another screen (filming on a 4K display at 100%).
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0)
+        base_dpi = (GetDpiForWindow(hwnd) as f32).max(96.0)
             * std::env::var("NYX_BAR_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+        let dpi = base_dpi * widget_scale;
         let scale = dpi / 96.0;
         let px_w = (WIN_W as f32 * scale).round() as i32;
         let px_h = (WIN_H as f32 * scale).round() as i32;
         let pos_x = saved_widget_pos.map(|p| p.0 as i32).unwrap_or(mr.0 + (mr.2 - mr.0 - px_w) / 2);
         let base_y = saved_widget_pos.map(|p| p.1 as i32).unwrap_or(mr.1 + 8);
-        let pos_y = (base_y + stack_slot * 150).min(mr.3 - px_h - 8).max(mr.1 + 8);
+        let pos_y = base_y.min(mr.3 - px_h - 8).max(mr.1 + 8);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), pos_x, pos_y, px_w, px_h, SWP_NOACTIVATE);
         // Hidden from capture only while the agent runs (so it never sees itself);
         // otherwise Win+Shift+S and screen recorders can capture the bar.
@@ -2189,6 +2307,8 @@ fn main() -> windows::core::Result<()> {
             hwnd,
             gfx,
             dpi,
+            base_dpi,
+            widget_scale,
             pos: (pos_x, pos_y),
             t0: Instant::now(),
             last_frame: Instant::now(),
@@ -2196,7 +2316,7 @@ fn main() -> windows::core::Result<()> {
             form: (0, 0, Instant::now()),
             visible: true,
             editing: false,
-            input: String::new(),
+            input: initial_task.clone(),
             caret_x: -1.0,
             hidden_from_capture: false,
             click_through: false,
@@ -2246,6 +2366,7 @@ fn main() -> windows::core::Result<()> {
             skin_next_rect: Rect::default(),
             lock_rect: Rect::default(),
             resize_rect: Rect::default(),
+            resize_corners: [Rect::default(); 4],
             settings_rect: Rect::default(),
             orb_radius,
             locked,
@@ -2276,13 +2397,14 @@ fn main() -> windows::core::Result<()> {
                 pending_text: Vec::new(),
                 proc: None,
                 warm: None,
+                multi_spawned: 0,
             })),
         });
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
         // Start importing Python's Windows capture/audio stack while the HUD is already
         // appearing, so the first task does not pay the cold-start cost.
-        if !film() { app.prewarm(app.target); }
+        if !film() && initial_task.trim().is_empty() { app.prewarm(app.target); }
         // Ctrl+Space opens the bar, Ctrl+Shift+Space talks (SLIP_HOTKEY_F8=1: F8 / Shift+F8).
         let (key, base) = if hotkey_f8() { (VK_F8, 0) } else { (VK_SPACE, MOD_CONTROL.0) };
         let _ = RegisterHotKey(Some(hwnd), HOTKEY_TOGGLE, HOT_KEY_MODIFIERS(base | MOD_NOREPEAT.0), key);
@@ -2294,6 +2416,11 @@ fn main() -> windows::core::Result<()> {
             add_tray_icon(hwnd, hinst.into());
             app.render();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if !initial_task.trim().is_empty() {
+                app.editing = false;
+                app.submit();
+                app.render();
+            }
         }
         SetTimer(Some(hwnd), 1, 16, None);
 
