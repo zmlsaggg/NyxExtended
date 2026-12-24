@@ -281,8 +281,18 @@ def _invoke_button(point, child, label, require_foreground=True):
     if (not (api.CompareElements(element, under) or _is_child(api, under, element))
             or gui.WindowFromPoint(point) != child or not _owns_focus(child, require_foreground)):
         raise InterruptedError("Button changed before activation")
-    getattr(control, act)()
+    try:
+        getattr(control, act)()
+    except Exception as exc:
+        # 12-24: 'Search' was pressed and then a link of the page before it; the page had just redrawn itself, Chrome answered
+        # "unable to invoke any of the subscribers" and the whole request ended. The thing to press is gone: say that.
+        if getattr(exc, "hresult", None) not in GONE:
+            raise
+        raise InterruptedError("Named button changed: the page redrew itself and that control is gone") from exc
     return True
+
+
+GONE = {-2147220991, -2147220984, -2147220987}                # event had no subscribers, element not available, not enabled
 
 
 def _is_child(api, child, parent):
