@@ -258,6 +258,46 @@ def popup_at(root: int, point: tuple[int, int]) -> int | None:
     return h
 
 
+def popup_rects(root: int) -> list[tuple[int, int, int, int]]:
+    """The windows root has open on top of itself, as Windows counts them: with their invisible shadow."""
+    import win32con
+    import win32gui
+    found: list[tuple[int, int, int, int]] = []
+
+    def visit(h: int, _: object) -> bool:
+        try:
+            if (h != root and win32gui.IsWindowVisible(h)
+                    and (win32gui.GetAncestor(h, 3) == root or win32gui.GetWindow(h, win32con.GW_OWNER) == root)):
+                l, t, r, b = win32gui.GetWindowRect(h)
+                if r > l and b > t and r - l < 2000:
+                    found.append((l, t, r, b))
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(visit, None)
+    except Exception:
+        pass
+    return found
+
+
+def beside_popup(point: tuple[int, int], rect: tuple[int, int, int, int], popups: Sequence[tuple[int, int, int, int]],
+                 inside: Sequence[tuple[int, int, int, int]] = ()) -> tuple[int, int]:
+    """Where to click a control that a popup partly covers: the free spot nearest to `point`, in its row if there is one, clear of the smaller
+    controls `inside` it. 12-24 Reddit sign-in: the passkey bubble's shadow lay over the middle of the Password box, the
+    click went to the bubble, and the cursor stayed in the user name. The popup's own entries lie within it: untouched."""
+    has = lambda box, x, y: box[0] <= x < box[2] and box[1] <= y < box[3]
+    l, t, r, b = rect
+    over = [q for q in popups if not (q[0] <= l and q[1] <= t and r <= q[2] and b <= q[3])]
+    if not has(rect, *point) or not any(has(q, *point) for q in over):
+        return point
+    dx, dy = min(12, (r - l) // 4), min(6, (b - t) // 4)
+    spots = [(x, y) for y in {point[1], (t + b) // 2, t + dy, b - 1 - dy} for x in range(l + dx, r - dx, 4)
+             if not any(has((q[0] - 6, q[1] - 2, q[2] + 6, q[3] + 2), x, y) for q in over) and not any(has(q, x, y) for q in inside)]
+    return min(spots, key=lambda s: (s[1] != point[1], (s[0] - point[0]) ** 2 + (s[1] - point[1]) ** 2)) if spots else point
+
+
 def mouse_target(root: int, point: tuple[int, int]) -> int:
     """The window that should get posted mouse input at a screen point inside root."""
     import win32gui
