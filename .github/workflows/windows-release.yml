@@ -81,6 +81,8 @@ jobs:
             "test_page_text.py",
             "test_row_names.py",
             "test_v2_agent.py",
+            "test_nyx1_brain.py",
+            "test_nyx1_eye.py",
             "test_nyx1_switches.py"
           )
           foreach ($pattern in $regressionTests) {
