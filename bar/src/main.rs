@@ -149,6 +149,7 @@ struct Shared {
     proc: Option<Child>,
     warm: Option<(isize, Child)>,
     multi_spawned: usize,
+    multi_children: Vec<Child>,
 }
 
 const KEY_SLOTS: &[(&str, &str, &str)] = &[
@@ -258,6 +259,11 @@ impl Drop for App {
     fn drop(&mut self) {
         for child in self.multi_children.drain(..) {
             kill_tree(child.id());
+        }
+        if let Ok(mut shared) = self.shared.lock() {
+            for child in shared.multi_children.drain(..) {
+                kill_tree(child.id());
+            }
         }
     }
 }
@@ -706,6 +712,11 @@ impl App {
         if !self.multi_window {
             for child in self.multi_children.drain(..) {
                 kill_tree(child.id());
+            }
+            if let Ok(mut shared) = self.shared.lock() {
+                for child in shared.multi_children.drain(..) {
+                    kill_tree(child.id());
+                }
             }
         }
     }
@@ -1156,8 +1167,10 @@ impl App {
                                             .spawn().ok()
                                     });
                                     if let Some(child) = launched {
+                                        let pid = child.id();
+                                        shared.lock().unwrap().multi_children.push(child);
                                         if let Some(ref mut f) = log_file {
-                                            let _ = writeln!(f, "[multitask] opened Nyx child pid={} task={}", child.id(), task.chars().take(120).collect::<String>());
+                                            let _ = writeln!(f, "[multitask] opened Nyx child pid={} task={}", pid, task.chars().take(120).collect::<String>());
                                         }
                                     } else {
                                         if let Some(ref mut f) = log_file {
@@ -1925,6 +1938,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r).is_ok() {
                 app.pos = (r.left, r.top);
+                app.custom_pos = true;
             }
             app.persist_widget_settings();
             app.render();
@@ -1934,6 +1948,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r).is_ok() {
                 app.pos = (r.left, r.top);
+                app.custom_pos = true;
             }
             LRESULT(0)
         }
@@ -2398,6 +2413,7 @@ fn main() -> windows::core::Result<()> {
                 proc: None,
                 warm: None,
                 multi_spawned: 0,
+                multi_children: Vec::new(),
             })),
         });
 
