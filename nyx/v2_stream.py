@@ -32,6 +32,7 @@ import vision_loop
 import time
 from typing import Any, Sequence
 
+import nyx1_eye
 from os_events import OsEvents, Stamp, list_monitors
 from v2_agent import (ClosedLoopAgent, agent_live_config, display_root, sandbox_guard,
                       _describe, _parse_rect, action_signature, wait_for_model)
@@ -117,13 +118,21 @@ if os.environ.get("SLIP_COPY_EXACT", "1") != "0":
         "expand or reword it. Work out counts and durations from today's date. Before an answer "
         "that compares things, state each value with where it came from, then the conclusion.")
 
+if nyx1_eye.on():
+    STREAM_INSTRUCTION += (
+        " When the thing to click has NO name in 'Visible controls' (an icon or a drawing), still fill target_label: "
+        "describe it in a few plain words, what it is and what it looks like ('the eraser tool, a pink block'), and "
+        "always give x,y as well, exactly on it, as carefully as if there were no name.")
+
 
 _STEP_FIELDS = {
     "op": {"type": "STRING", "description": "click | double | right | type | key | scroll | drag | look | zoom. "
                                              "right = right-click: opens that item's menu (save image as, copy link, "
                                              "open in new tab, set as background, properties ...); its entries then "
                                              "come first in visible_controls under OPEN ON TOP."},
-    "target_label": {"type": "STRING", "description": "exact control name from Visible controls ('' only for canvas/type/key)"},
+    "target_label": {"type": "STRING", "description": "exact control name from Visible controls" + (
+        "; if it has no name there, a short description of it, with x,y" if nyx1_eye.on() else "") +
+        " ('' only for canvas/type/key)"},
     "end_label": {"type": "STRING", "description": "drop target control name for drag (e.g. folder name)"},
     "text": {"type": "STRING", "description": "text for type"},
     "cell": {"type": "ARRAY", "items": {"type": "INTEGER"},
@@ -486,6 +495,41 @@ _CLAUSE_LOOKAHEAD = (r"(?:(?:hey|ok|okay|so|please|can you|could you|would you|w
 _CLAUSE_SPLIT = re.compile(
     r"(?i)(?<=[.!?;])\s+|,\s+(?=" + _CLAUSE_LOOKAHEAD + r")|"
     r"\s+\b(?:and\s+instead|and\s+then|instead|then|and|also|but)\b\s+(?=" + _CLAUSE_LOOKAHEAD + r")")
+
+
+LOADING = re.compile(r"\s*(?:loading|please wait|just a moment|one moment|saving|sending|searching|working)\b[^|]{0,12}", re.I)
+
+
+def not_there_yet(before: Sequence[str], now: Sequence[str], gone: float) -> bool:
+    """The page changed, but this is not its answer: it says it is loading, only its address is new, or most of it is
+    missing (a frame waiting for its content)."""
+    old = set(before)
+    new = [x for x in now if x not in old]
+    if gone < 1.8 and any(LOADING.fullmatch(x) for x in new):
+        return True
+    if gone < .9 and len(new) == 1 and new[0].startswith("Address and search bar"):
+        return True
+    return gone < .5 and len(before) >= 12 and len(now) < len(before) * .35
+
+
+def _spinner_shown(root: int) -> bool:
+    """A loading circle in the window: a progress bar about as high as an icon (a real bar is flat)."""
+    try:
+        import comtypes.client
+        lib = comtypes.client.GetModule("UIAutomationCore.dll")
+        auto = comtypes.client.CreateObject(lib.CUIAutomation, interface=lib.IUIAutomation)
+        found = auto.ElementFromHandle(root).FindAll(4, auto.CreateAndCondition(
+            auto.CreatePropertyCondition(30003, 50012), auto.CreatePropertyCondition(30022, False)))
+        for i in range(min(found.Length, 10)):
+            el = found.GetElement(i)
+            r = el.CurrentBoundingRectangle
+            if el.GetCurrentPropertyValue(30033) and (el.GetCurrentPropertyValue(30047) or 0) > 0:
+                continue                    # it counts something, like the letters left in a post: not loading
+            if 14 <= r.bottom - r.top <= 160 and r.right - r.left >= 14:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -970,6 +1014,9 @@ def _in_web_form(auto: Any, el: Any) -> bool:
     try:
         walker = auto.ControlViewWalker
         node, hops = walker.GetParentElement(el), 0
+        if (node is not None and node.CurrentControlType == 50029 and os.environ.get("SLIP_GRID_PENDING", "1") != "0"
+                and re.search(r"\bcell\b|^[A-Z]{1,2}\d+$", el.CurrentName or "", re.I)):
+            return False                    # a spreadsheet: what is typed in a cell counts once it is entered
         while node is not None and hops < 30:
             if node.CurrentControlType == 50030:
                 edits = node.FindAll(4, auto.CreatePropertyCondition(30003, 50004))
@@ -1477,10 +1524,18 @@ def dedupe_nested(cands: Sequence[Any]) -> tuple[Any, ...]:
 
     Live: Explorer's New > Folder menu item and the text label inside it were both listed
     as "Folder", so every click on it was refused as ambiguous. The enclosing one is the
-    clickable control. Same-named controls side by side stay (still ambiguous, refused)."""
+    clickable control. Same-named controls side by side stay (still ambiguous, refused).
+
+    12-23 long tasks: a web table is the other way round. The cell is named after the link or button in it,
+    and only the inner one does anything; the middle of the wide cell was clicked instead, again and again."""
     def inside(a, b) -> bool:
         return (a.bounds != b.bounds and b.bounds[0] <= a.bounds[0] and b.bounds[1] <= a.bounds[1]
                 and a.bounds[2] <= b.bounds[2] and a.bounds[3] <= b.bounds[3])
+    if os.environ.get("SLIP_INNER_CONTROL", "1") != "0":
+        works = {"50000", "50002", "50003", "50005", "50013", "50031"}      # button, box, dropdown, link, radio, split button
+        live = [c for c in cands if str(c.control_type) in works and (c.label or "").strip()]
+        cands = [c for c in cands if not (str(c.control_type) in ("50029", "50025", "50026", "50020") and any(
+            inside(i, c) and i.label.strip().casefold() == (c.label or "").strip().casefold() for i in live))]
     out = []
     for c in cands:
         key = (c.label or "").strip().casefold()
@@ -2133,6 +2188,38 @@ def dedupe_pending_typing(actions, pending: str) -> tuple[tuple[Any, ...], bool]
     if not drop:
         return acts, False
     return tuple(a for i, a in enumerate(acts) if i not in drop), True
+
+
+def counts_changed(before: Any, after: Any) -> bool:
+    """A number in a control's name moved ('Cart (1)' is now 'Cart (2)'). The page text leaves links out, so a
+    second "Add to cart" looked as if nothing had happened and was pressed three times (12-23)."""
+    if not isinstance(before, str) or not isinstance(after, str) or not before:
+        return False
+    counts = lambda t: set(re.findall(r"[^,|:]*?\(\d+\)", t))
+    b, a = counts(before), counts(after)
+    names = lambda c: {re.sub(r"\(\d+\)", "", x).strip() for x in c}
+    return bool(names(a - b) & names(b - a))
+
+
+def sent_fields(actions, held: dict | None = None) -> set[str]:
+    """Names of fields this act typed into and then sent off with a button or Enter. They empty themselves
+    (12-23 mail: 'Reply' was blank because it had been sent, done was refused, and it went out twice).
+    held: what was typed and not sent yet. An act runs in parts, so the button can come in a later one."""
+    held = {} if held is None else held
+    field, typed, out = held.get("field", ""), held.setdefault("typed", set()), set()
+    for a in actions:
+        label = (getattr(a, "target_label", None) or "").strip()
+        if a.op == "click" and label.startswith(("Edit:", "Doc:")):
+            field = label.split(":", 1)[1].strip().lower()
+        elif a.op == "type" and field and (a.text or "").strip():
+            typed.add(field)
+        elif (a.op == "click" and label.startswith("Btn:")) or (
+                a.op == "key" and (a.keys or "").strip().lower() in ("enter", "return", "ctrl+enter")):
+            out |= typed
+            typed.clear()
+            field = ""
+    held["field"] = field
+    return out
 
 
 def pending_typing(actions, results) -> str:
@@ -4595,6 +4682,11 @@ class StreamAgent:
         self._acting = False
         self._spec_done = None
         self._pending_typed = ""
+        self._sent_fields = set()
+        self._typed_fields = {}
+        self._save_watch = None
+        self._sent_forms = None
+        self._list_pages = None
         self._opened_hosts = set()
         self._new_tabs = 0
         self._stale_task = False
@@ -4610,7 +4702,7 @@ class StreamAgent:
         self._arrivals = {}
         self._lost_confirms = 0
         self._dead_key_acts = 0
-        self._empty_bounced = False; self._answer_bounced = False; self._gap_bounced = False; self._copy_bounced = False; self._seen_text = ""; self._tab_text = {}; self._added = set(); self._tab_was_named = False
+        self._empty_bounced = False; self._answer_bounced = False; self._gap_bounced = False; self._copy_bounced = False; self._refused_only = ""; self._ran_any = False; self._seen_text = ""; self._tab_text = {}; self._added = set(); self._tab_was_named = False
         self._last_sig = None
         self._active = False
         self._last_activity = time.perf_counter()
@@ -4732,6 +4824,14 @@ class StreamAgent:
             return cands, ""
         if os.environ.get("SLIP_ROW_CONTEXT", "1") != "0":
             cands = annotate_row_context(cands)
+        if os.environ.get("SLIP_ROW_NAMES", "0") != "0":
+            import row_names
+            try:
+                import win32gui
+                top = win32gui.GetWindowRect(self.root)[1]
+            except Exception:
+                top = min(c.bounds[1] for c in cands)
+            cands = row_names.for_window(cands, top)
         if os.environ.get("SLIP_CONTROL_ORDER", "1") == "0":
             return cands, format_uia_control_list(cands)
         key = lambda c: (str(c.control_type), " ".join(c.label.split()).casefold())
@@ -4814,7 +4914,44 @@ class StreamAgent:
                     return
         await asyncio.to_thread(self.bus.wait_settled, quiet, ceiling, region)
 
+    async def _wait_words(self, before: list[str], nothing_s: float, max_s: float = 2.5, same: int = 1) -> None:
+        """Go on the moment the page's words have changed and read the same twice running (12-24: timers and pixels
+        took 0.63 s of every act; a page usually answers in a tenth of that). nothing_s: when to believe that
+        nothing will change. A page that is empty or shows a loading circle is not an answer yet."""
+        t0, last, reads, how, alike = time.perf_counter(), None, 0, "ceiling", 0
+        while (gone := time.perf_counter() - t0) < max_s and not self._overridden():
+            now, reads = await asyncio.to_thread(self._viewport_text), reads + 1
+            if now and now != before:
+                alike = alike + 1 if now == last else 0
+                if not_there_yet(before, now, gone):
+                    alike = 0
+                if alike >= same and not await asyncio.to_thread(_spinner_shown, self.root):
+                    how = "settled"
+                    break
+                if gone > .6 and last and alike == 0 and not not_there_yet(before, now, gone) and len(set(now) ^ set(last)) <= 3:
+                    how = "ceiling"                     # a clock or a counter on an otherwise finished page
+                    break
+            elif now and gone >= nothing_s:
+                how = "idle"
+                break
+            last = now
+            await asyncio.sleep(0.025)
+        self._words_now = now if how in ("settled", "idle") else None          # read a moment ago: no need to read it again
+        self._last_settle = {"result": how, "ms": round((time.perf_counter() - t0) * 1000, 1), "reads": reads, "words": True}
+
     async def _wait_page(self, before: list[str], max_s: float = 3.0) -> None:
+        await self._wait_page_text(before, max_s)
+        if os.environ.get("SLIP_WAIT_SPINNER", "1") == "0" or not self.root:
+            return
+        # 12-24 x.com/notifications: the page stood still with a loading circle where the list belongs, and the
+        # model answered from the empty page. Chrome names such a circle a progress bar.
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 1.2 and not self._overridden():
+            if not await asyncio.to_thread(_spinner_shown, self.root):
+                break
+            await asyncio.sleep(0.12)
+
+    async def _wait_page_text(self, before: list[str], max_s: float = 3.0) -> None:
         """After Enter or a link in a browser, wait until the page's text has changed and then
         held still for a moment. Live: YouTube's results were still loading at the frame the
         model saw; it guessed a round-number point on the blank page and missed the video."""
@@ -5534,6 +5671,7 @@ class StreamAgent:
             import pick as _pick
             picked, kept, i = [], [], 0
             acts = list(actions)
+            left_open = getattr(self, "_open_cmb", None)     # the last act ended on this open list
             if acts and not (acts[0].op == "click" and str(acts[0].target_label or "").lower().startswith(("item:", "cmb:"))):
                 try:
                     shut = await asyncio.to_thread(_pick.close_open, self.root)
@@ -5548,7 +5686,23 @@ class StreamAgent:
                 nxt = acts[i + 1] if i + 1 < len(acts) else None
                 combo = option = None
                 used = 1
-                if a.op == "click" and lab.lower().startswith("cmb:") and nxt is not None:
+                if os.environ.get("SLIP_PICK_TYPED", "1") != "0":
+                    # 12-23 web-form: 'ctrl+a' before the typed choice, or the choice typed one act after
+                    # the list was opened, went past the direct pick and left the field empty.
+                    names = lab[4:] if a.op == "click" and lab.lower().startswith("cmb:") else left_open if i == 0 else None
+                    j = i + 1 if a.op == "click" else i
+                    while names and j < len(acts) and acts[j].op == "key" and (acts[j].keys or "").strip().lower() in (
+                            "ctrl+a", "backspace", "delete"):
+                        j += 1
+                    said = (acts[j].text or "").strip() if names and j < len(acts) and acts[j].op == "type" else ""
+                    if said and not (a.op == "click" and j == i + 1):   # click then type is handled below
+                        # Chrome lists a dropdown's options only while it is open, so asking which list
+                        # holds this one mostly said none: select_option opens it and looks.
+                        if not await asyncio.to_thread(self._cmb_editable, names):
+                            combo, option, used = names, said, j + 1 - i
+                if combo:
+                    pass
+                elif a.op == "click" and lab.lower().startswith("cmb:") and nxt is not None:
                     nl = str(nxt.target_label or "")
                     if nxt.op == "click" and nl.lower().startswith("item:"):
                         combo, option, used = lab[4:], nl[5:], 2
@@ -5557,12 +5711,11 @@ class StreamAgent:
                         # 12-19 web-form: click the dropdown, type 'United Kingdom', click the
                         # checkbox: typing only highlighted the option and the click closed the
                         # list without it. Typed text that names one of THIS list's options is a pick.
-                        try:
-                            owner = await asyncio.to_thread(_pick.combo_with_option, self.root, nxt.text.strip())
-                        except Exception:
-                            owner = None
-                        if owner and _pick._norm(owner) == _pick._norm(lab[4:]):
+                        if not await asyncio.to_thread(self._cmb_editable, lab[4:]):
                             combo, option, used = lab[4:], nxt.text.strip(), 2
+                    elif nxt.op == "key" and re.fullmatch(r"\d{1,3}", (nxt.keys or "").strip()):
+                        # 12-23 cart: quantity opened, key '3', on to the next field: the 3 was never confirmed.
+                        combo, option, used = lab[4:], nxt.keys.strip(), 2
                 elif a.op == "click" and lab.lower().startswith("item:") and getattr(self, "_open_cmb", None):
                     combo, option = self._open_cmb, lab[5:]
                 elif a.op == "click" and lab.lower().startswith("item:") and "\u2026" not in lab:
@@ -5579,7 +5732,7 @@ class StreamAgent:
                     if ok:
                         picked.append(f'{combo} = "{now}"')
                         i += used
-                        if used >= 2 and i < len(acts) and acts[i].op == "key" and (acts[i].keys or "").lower() in ("enter", "return", "tab"):
+                        if (used >= 2 or a.op != "click") and i < len(acts) and acts[i].op == "key" and (acts[i].keys or "").lower() in ("enter", "return", "tab"):
                             i += 1                            # the enter that would have confirmed it
                         self._open_cmb = None
                         continue
@@ -5593,8 +5746,12 @@ class StreamAgent:
                 if not actions:
                     note = self._picked_note
                     self._picked_note = None
+                    now_ = self._viewport_text()
+                    self._forms().note_pick(note)
+                    self._pages().look(now_)
                     return {"ok": True, "status": "advanced", "picked": note,
-                            "screen_text_now": self._viewport_text()}, f"pick {note}"
+                            **self._saves().after(str(self.goal or ""), (), note, (), now_, getattr(self, "_last_listing", "")),
+                            "screen_text_now": now_}, f"pick {note}"
             last = actions[-1] if actions else None
             self._open_cmb = (str(last.target_label)[4:] if last is not None and last.op == "click"
                               and str(last.target_label or "").lower().startswith("cmb:") else None)
@@ -6203,6 +6360,31 @@ class StreamAgent:
             if grid_notes:
                 self._clicked_on = [f"{h} ({g})" if g else h for h, g in
                                     zip(self._clicked_on, grid_notes + [""] * len(self._clicked_on))]
+        if twice := self._forms().refuse(str(self.goal or ""), actions):
+            self.log(f"[page] {twice}")
+            return {"ok": False, "status": "already_sent", "message": twice,
+                    "screen_text_now": self._viewport_text(), **self._anchor()}, "same form refused"
+        self._form_held = ""
+        run_, why_ = self._saves().stop_at(str(self.goal or ""), actions, getattr(self, "_last_listing", "")
+                                           or getattr(self, "_intro_controls", "") or "",
+                                           getattr(self, "_picked_note", None) or "")
+        if why_ and not self._overridden():
+            self.log(f"[page] {why_}")
+            if not run_:
+                return {"ok": False, "status": "not_saved_yet", "message": why_,
+                        "screen_text_now": self._viewport_text(), **self._anchor()}, "page not saved"
+            actions, self._form_held = tuple(actions[:run_]), why_
+        self._forms().note_pick(getattr(self, "_picked_note", None) or "")
+        if not self._form_held and len(actions) and (actions[-1].target_label or "").startswith("Btn:") and not self._overridden():
+            held = self._forms().untouched(
+                actions, await asyncio.to_thread(self._viewport_text), getattr(self, "_last_listing", ""),
+                getattr(self, "_seen_text", ""), str(self.goal or ""))
+            if held:
+                self.log(f"[page] {held}")
+                if len(actions) == 1:
+                    return {"ok": False, "status": "not_sent_yet", "message": held,
+                            "screen_text_now": self._viewport_text(), **self._anchor()}, "choices not looked at"
+                actions, self._form_held = tuple(actions[:-1]), held        # fill it in, leave the button for the next act
         self._page_before = (await asyncio.to_thread(visible_text, self.root))[:80] if (
             browser and actions and changes_view(actions[-1])
             and not getattr(self, "_board_paste", False)) else None
@@ -6437,24 +6619,41 @@ class StreamAgent:
         page_next = (getattr(self, "_page_before", None) is not None and isinstance(self.desk, DisplayDesk)
                      and os.environ.get("SLIP_PIXEL_SETTLE", "1") != "0"
                      and os.environ.get("SLIP_ONE_WAIT", "1") != "0")
-        if page_next:
+        if (os.environ.get("SLIP_FAST_WAIT", "0") != "0" and text_before and isinstance(self.desk, DisplayDesk)
+                and __import__('bg_input').is_chromium(self.root) and not (actions and _nav_only(actions))):
+            # A tab that was in the background fills its tree little by little: look a little longer.
+            tab = any(str(a.target_label or "").startswith("Tab:") or a.op == "key" and re.search(r"ctrl\+(?:shift\+)?(?:tab|t|w|[1-9])$", (a.keys or "").lower()) for a in actions)
+            await self._wait_words(text_before, 0.9 if page_next else 0.12 if local else 0.35, same=4 if tab else 1 if local else 2)
+            self._page_before = None
+        elif page_next:
             pass   # _wait_page below waits for the page AND a quiet screen; settling first doubled it (12-18)
         elif local:
             # Typing or ticking a box only redraws that control (prof 12-16: the quiet-screen wait
             # ran to its 350 ms cap in Chrome after every act).
             await self._settle(ceiling_ms=150)
         else:
-            await self._settle(long=bool(actions) and changes_view(actions[-1]))
+            # After a run of arrow keys there is no page to wait for, only a slide of about 100 ms; ads around the board
+            # kept the window moving, so each turn waited out the full 400 ms (12-23).
+            await self._settle(long=bool(actions) and changes_view(actions[-1]),
+                               ceiling_ms=int(os.environ.get("SLIP_NAV_SETTLE_MS", "160")) if actions and _nav_only(actions) else None)
         page_before = getattr(self, "_page_before", None)
         self._page_before = None
         if page_before is not None and isinstance(self.desk, DisplayDesk):
             await self._wait_page(page_before)
         getattr(self, "_tm", []).append(("settle", time.perf_counter()))
-        await self.send_frame()                  # the model's next call sees this action's effect
+        words, self._words_now = getattr(self, "_words_now", None), None
+        if words:                                # fast wait: the picture is taken while the list is read
+            frame = asyncio.ensure_future(self.send_frame())
+            await asyncio.sleep(0)
+            _, listing = self._controls(self._observation()[0])
+            await frame
+        else:
+            await self.send_frame()              # the model's next call sees this action's effect
         getattr(self, "_tm", []).append(("frame", time.perf_counter()))
         self._last_changed = bool(self.payload) and self.payload.images[0] != before_frame
         obs2, _ = self._observation()
-        _, listing = self._controls(obs2)
+        if not words:
+            _, listing = self._controls(obs2)
         # Report points in the model's own 0..1000 frame space. Live (Excalidraw): results said
         # "drag((530, 465)->(830, 580))" in screen pixels; the model reused 830 as a 0..1000 x
         # and drew the next shape far off to the right.
@@ -6474,8 +6673,8 @@ class StreamAgent:
                                  + ". NOTHING was clicked or typed for that step: the screen was still changing. "
                                  "Look at the latest frame; if the target is still there, send the same step again.")
         getattr(self, "_tm", []).append(("observe", time.perf_counter()))
-        text_now = self._viewport_text()
-        if os.environ.get("SLIP_TAB_REGROW", "1") != "0" and any(
+        text_now = words or self._viewport_text()
+        if not words and os.environ.get("SLIP_TAB_REGROW", "1") != "0" and any(
                 (a.op == "click" and str(a.target_label or "").startswith("Tab:"))
                 or (a.op == "key" and re.fullmatch(r"ctrl\+(?:shift\+)?(?:tab|pageup|pagedown|pgup|pgdn|[1-9])",
                                                    (a.keys or "").lower().replace(" ", "")))
@@ -6538,6 +6737,7 @@ class StreamAgent:
         changed = {"appeared": [t for t in text_now if t not in before_set][:10],
                    "disappeared": [t for t in text_before if t not in now_set][:10]}
         self._last_meaningful_changed = bool(changed["appeared"] or changed["disappeared"]
+                                             or counts_changed(getattr(self, "_last_listing", ""), listing)
                                              or getattr(self, "_opened_new", False))
         click_hits: list[str] = []
         if self.root and any(a.op in ("click", "double", "right") for a in actions):
@@ -6576,13 +6776,31 @@ class StreamAgent:
             else:
                 self._dead_key_acts = 0
         boxes = checkbox_changes(text_before, text_now) if os.environ.get("SLIP_CHECKBOX_NOTE", "1") != "0" else None
+        import page_notes
+        sent_now = sent_fields(actions, self.__dict__.setdefault("_typed_fields", {})) if ok else set()
+        self.__dict__.setdefault("_sent_fields", set()).update(sent_now)
+        page_facts = self._saves().after(str(self.goal or ""), actions, picked_note or "", text_before, text_now, listing,
+                                         getattr(self, "_last_listing", "") or getattr(self, "_intro_controls", "") or "")
+        self._last_listing = listing
+        if sent_note := page_notes.form_sent(actions, sent_now, text_now):
+            page_facts["form_sent"] = sent_note
+            for part in page_notes.parts_sent(self.checklist, self._forms().would_send(actions)):
+                part.update(state="done", evidence="sent with the form")
+        if ok:
+            self._forms().note_pick(picked_note or "")
+            self._forms().ran(actions, bool(sent_note), changed["appeared"])
+        if held := self.__dict__.pop("_form_held", ""):
+            page_facts["not_sent_yet"] = held
+        self._pages().look(text_now)
+        if page_facts:
+            self.log(f"[page] {'; '.join(page_facts)}")
         unsubmitted = pending_typing(actions, results)
         if unsubmitted:
             self._pending_typed = next((a.text.strip() for a in reversed(actions)
                                         if a.op == "type" and (a.text or "").strip()), "")
         elif any(a.op == "key" and (a.keys or "").strip().casefold() in ("enter", "return") for a in actions):
             self._pending_typed = ""
-        return {"ok": ok, "steps": per_step, **failure,
+        return {"ok": ok, "steps": per_step, **failure, **page_facts,
                 **({"canvas_steps_deferred": canvas_steps_deferred,
                    "canvas_guidance": ("Only the first drawing stroke was executed. The remaining planned steps were not run "
                                        "because the canvas has changed. Inspect the fresh frame and plan the next stroke." )}
@@ -6726,14 +6944,22 @@ class StreamAgent:
                     kinds = auto.CreateOrCondition(kinds, auto.CreatePropertyCondition(30003, field_type))
                 kinds = auto.CreateOrCondition(kinds, auto.CreateAndCondition(
                     auto.CreatePropertyCondition(30003, 50000), auto.CreatePropertyCondition(30041, True)))
+            dates = fields and __import__("date_field").on_web(self.root)
+            if dates:                                       # number boxes, sliders, time boxes with what they hold
+                import date_field
+                for more in ((30003, 50016), (30003, 50015), (30004, "time picker")):
+                    kinds = auto.CreateOrCondition(kinds, auto.CreatePropertyCondition(*more))
             folds = os.environ.get("SLIP_COLLAPSED", "1") != "0"
             if folds:
                 # Collapsed sections (12-17: GitHub release "Assets" stayed shut; ctrl+f cannot
                 # find text inside it, so the model searched blind for 20 calls).
                 kinds = auto.CreateOrCondition(kinds, auto.CreatePropertyCondition(30070, 0))
+            cards = os.environ.get("SLIP_CARD_TEXT", "1") != "0"
+            if cards:
+                kinds = auto.CreateOrCondition(kinds, auto.CreatePropertyCondition(30003, 50005))   # titles of cards
             cond = auto.CreateAndCondition(kinds, auto.CreatePropertyCondition(30022, False))
             found = auto.ElementFromHandle(self.root).FindAll(4, cond)
-            rows = []
+            rows, links, pieces = [], [], {}
             for i in range(min(found.Length, 1500)):
                 el = found.GetElement(i)
                 name = (el.CurrentName or "").strip()
@@ -6741,17 +6967,31 @@ class StreamAgent:
                 if not (l <= rc.left < r and t_ <= rc.top < b and rc.right > rc.left):
                     continue
                 kind = el.CurrentControlType
+                if kind in (50016, 50015, 50026) and dates:
+                    if kind == 50016 and date_field.is_part(name):
+                        part, _, box = name.partition(" ")
+                        value = el.GetCurrentPropertyValue(30045)
+                        pieces.setdefault(box, {}).setdefault(part, value if isinstance(value, str) else "")
+                    elif name:
+                        rows.append((rc.top, rc.left, rc.bottom, rc.right, _field_reading(el, 50004, name), 50004))
+                    continue
+                if kind == 50005 and cards:
+                    if name:
+                        links.append((rc.top, rc.left, rc.bottom, rc.right, name[:100], kind))
+                    continue
                 if folds and kind not in (50003, 50011, 50020, 50029) and name and len(name) < 60:
                     try:
                         if el.GetCurrentPropertyValue(30070) == 0:
-                            rows.append((rc.top // 8, rc.left, f"{name} (collapsed: click to open)"))
+                            rows.append((rc.top, rc.left, rc.bottom, rc.right, f"{name} (collapsed: click to open)", kind))
                             continue
                     except Exception:
                         pass
                 if fields and kind in (50004, 50003, 50002, 50013, 50000):
                     name = _field_reading(el, kind, name)
                 if name:
-                    rows.append((rc.top // 8, rc.left, name))
+                    rows.append((rc.top, rc.left, rc.bottom, rc.right, name, kind))
+            if pieces:
+                rows = date_field.written(rows, pieces)
             out, used = [], 0
             wide = os.environ.get("SLIP_WIDE_TEXT", "1") != "0"
             if wide:
@@ -6759,9 +6999,19 @@ class StreamAgent:
                 # three long product names, before any MacBook, and the model picked the wrong
                 # one. Read more, and cut spec-soup names so more items fit.
                 budget = max(budget, int(os.environ.get("SLIP_TEXT_BUDGET", "4500")))
-            for _, _, name in sorted(set(rows)):
-                if wide and len(name) > 110 and not name.startswith("Address and search bar"):
-                    name = name[:100].rstrip() + "\u2026"
+            if wide:
+                # A list of spec-soup names is cut short so more of them fit; an e-mail or an article is what
+                # there is to read (12-23: "Express please" stood past the 100th letter and was never seen).
+                long_ = sum(len(x[4]) > 110 for x in rows)
+                room = 100 if os.environ.get("SLIP_LONG_TEXT", "1") == "0" else max(100, min(1500, 3000 // max(long_, 1)))
+                rows = [(*x[:4], x[4][:room].rstrip() + "\u2026", x[5]) if len(x[4]) > room + 10 and not
+                        x[4].startswith("Address and search bar") else x for x in rows]
+            if cards:
+                import page_text
+                names = page_text.read(rows, links)
+            else:
+                names = [x[2] for x in sorted({(x[0] // 8, x[1], x[4]) for x in rows})]
+            for name in names:
                 if used + len(name) > budget:
                     break
                 out.append(name)
@@ -6803,6 +7053,24 @@ class StreamAgent:
             pass
         return False
 
+    def _forms(self):
+        import page_notes
+        if getattr(self, "_sent_forms", None) is None:
+            self._sent_forms = page_notes.Forms()
+        return self._sent_forms
+
+    def _pages(self):
+        import page_notes
+        if getattr(self, "_list_pages", None) is None:
+            self._list_pages = page_notes.Pages()
+        return self._list_pages
+
+    def _saves(self):
+        import page_notes
+        if getattr(self, "_save_watch", None) is None:
+            self._save_watch = page_notes.SaveWatch()
+        return self._save_watch
+
     def _empty_named_fields(self) -> list[str]:
         """Visible Edit/ComboBox fields that are empty and whose name the request uses."""
         try:
@@ -6824,8 +7092,12 @@ class StreamAgent:
                 words = set(re.findall(r"[a-z]{3,}", name.lower())) - {"the", "and", "your", "enter", "field"}
                 if not words or not words <= req_words:
                     continue
+                if name.lower() in self.__dict__.get("_sent_fields", ()) and os.environ.get("SLIP_SENT_FIELDS", "1") != "0":
+                    continue
                 value = el.GetCurrentPropertyValue(30045)
                 if isinstance(value, str) and not value.strip():
+                    if (el.CurrentLocalizedControlType or "").endswith(" picker"):
+                        continue                            # Chrome calls a filled date box empty as well
                     out.append(name)
             return out[:5]
         except Exception:
@@ -7025,7 +7297,7 @@ class StreamAgent:
             if caret and field_matches(want, caret):
                 # Pages can move the cursor back a moment later (a suggestion picked by the
                 # click returns focus to its input): confirm it stayed.
-                time.sleep(0.15)
+                time.sleep(0.04 if os.environ.get("SLIP_FAST_WAIT", "0") != "0" else 0.15)
                 again = self._caret_field()
                 if again and field_matches(want, again):
                     return None
@@ -7068,17 +7340,19 @@ class StreamAgent:
     def _cmb_editable(self, name: str) -> bool:
         """Is the combo box with this name one you type into (a search box), not a pick list?"""
         try:
-            import comtypes.client
-            lib = comtypes.client.GetModule("UIAutomationCore.dll")
-            auto = comtypes.client.CreateObject(lib.CUIAutomation, interface=lib.IUIAutomation)
+            import pick
+            lib, auto = pick._auto()
             want = name.strip().casefold()
             found = auto.ElementFromHandle(self.root).FindAll(4, auto.CreatePropertyCondition(30003, 50003))
             for i in range(min(found.Length, 60)):
                 el = found.GetElement(i)
                 if (el.CurrentName or "").strip().casefold() != want:
                     continue
-                if el.GetCurrentPropertyValue(30043) and not el.GetCurrentPropertyValue(30046):
-                    return True                                   # writable Value
+                if (el.GetCurrentPropertyValue(30043) and not el.GetCurrentPropertyValue(30046)
+                        and (el.GetCurrentPropertyValue(30040) or os.environ.get("SLIP_CMB_TEXT", "1") == "0")):
+                    # Writable, and it holds text. Chrome calls a plain <select> writable as well (12-23
+                    # resume-apply: the next field's click landed on the open list and chose "2-3").
+                    return True
                 if el.FindFirst(4, auto.CreatePropertyCondition(30003, 50004)):
                     return True                                   # holds an Edit
             return False
@@ -7703,7 +7977,7 @@ class StreamAgent:
         self._early_waits = 0
         self._lost_confirms = 0
         self._dead_key_acts = 0
-        self._empty_bounced = False; self._answer_bounced = False; self._gap_bounced = False; self._copy_bounced = False; self._playback_bounced = False; self._seen_text = ""; self._tab_text = {}; self._added = set(); self._tab_was_named = False
+        self._empty_bounced = False; self._answer_bounced = False; self._gap_bounced = False; self._copy_bounced = False; self._refused_only = ""; self._ran_any = False; self._playback_bounced = False; self._seen_text = ""; self._tab_text = {}; self._added = set(); self._tab_was_named = False
         await self.send_frame()
         obs, _ = self._observation()
         _, listing = self._controls(obs)
@@ -7775,6 +8049,9 @@ class StreamAgent:
             intro += "\n" + gn
         caret = self._caret_field()
         intro += f"\nText cursor now: {caret_note(caret)}"
+        if hasattr(self.session, "first_screen"):
+            # nyx-1 keeps no conversation: without the page's text he said "no game is on screen" on a game (12-24).
+            self.session.first_screen(await asyncio.to_thread(self._viewport_text))
         await self.session.send_realtime_input(text=intro)
         if persistent and not goal and os.environ.get("SLIP_QUIET_INTRO", "1") != "0":
             # 12-19 live: the model answered these screen notes before anyone spoke and opened
@@ -8061,6 +8338,18 @@ class StreamAgent:
                                     self.log("[done?] refused: summary copies the previous task's answer")
                                     self._last_activity = time.perf_counter()
                                     continue
+                                if (os.environ.get("SLIP_REFUSED_DONE", "1") != "0" and getattr(self, "_refused_only", "")
+                                        and not getattr(self, "_ran_any", False) and not self._overridden()):
+                                    # 12-23 Method Draw: its only click was refused, and it reported
+                                    # "Chosen the line tool". Said once; the next done is accepted.
+                                    why, self._refused_only = self._refused_only, ""
+                                    await self._respond(call, {"ok": False, "status": "nothing_ran",
+                                        "message": "Nothing has been done yet: your action was refused before any input ("
+                                                   + why + "). Do it another way, for example click it by x,y on the "
+                                                   "newest image, or tell the user it could not be done.", **self._anchor()})
+                                    self.log("[done?] refused: every action was refused, nothing ran")
+                                    self._last_activity = time.perf_counter()
+                                    continue
                                 if (os.environ.get("SLIP_ANSWER_CHECK", "1") != "0" and claim
                                         and not (getattr(self, "_answer_bounced", False) and getattr(self, "_gap_bounced", False))
                                         and not self._overridden()):
@@ -8078,6 +8367,13 @@ class StreamAgent:
                                         self.log(f"[answer] bounced: {why}")
                                         self._last_activity = time.perf_counter()
                                         continue
+                                unsaved = "" if self._overridden() else (
+                                    self._saves().at_done() or self._pages().missing(str(self.goal or "")))
+                                if unsaved:
+                                    await self._respond(call, {"ok": False, "status": "not_finished", "message": unsaved})
+                                    self.log(f"[done?] refused: {unsaved}")
+                                    self._last_activity = time.perf_counter()
+                                    continue
                                 empty = self._empty_named_fields() if (
                                     os.environ.get("SLIP_EMPTY_FIELDS", "1") != "0"
                                     and not getattr(self, "_empty_bounced", False)
@@ -8313,7 +8609,9 @@ class StreamAgent:
                                     self.overlay.show("working", f"Finding {q[:40]}")
                                 try:
                                     self._acting = True
-                                    result = await asyncio.to_thread(find_tool.search, self.root, q) if self.root else \
+                                    result = await asyncio.to_thread(
+                                        find_tool.search, self.root, q, count_all=bool(re.search(
+                                            r"\b(?:how many|count|number of)\b", str(self.goal or ""), re.I))) if self.root else \
                                         {"ok": False, "status": "refused", "reason": "no window"}
                                 except Exception as e:
                                     result = {"ok": False, "status": "error", "reason": repr(e)[:200]}
@@ -8392,6 +8690,10 @@ class StreamAgent:
                                     continue
                             self._acting = True
                             result, desc = await self.handle_act(call)
+                            if str(result.get("status")) in ("refused_before_input", "refused"):
+                                self._refused_only = str(result.get("reason") or "it was refused")[:300]
+                            else:
+                                self._ran_any = True
                             if getattr(self, "overlay", None) and os.environ.get("SLIP_THINK_STATUS", "1") != "0":
                                 # Between steps the model is deciding: the orb shows it thinking.
                                 self.overlay.show("working", "Thinking")
@@ -8536,7 +8838,7 @@ class StreamAgent:
             entry = {"goal": goal, "status": ("not_done" if getattr(self, "_end_failed", False) else status),
                      "answer": _ans,
                      "checklist": list(self.checklist),
-                     "base_goal": getattr(self, "_base_goal", None) or goal, "brain": "live"}
+                     "base_goal": getattr(self, "_base_goal", None) or goal, "brain": getattr(self.session, "brain", "live")}
             prior = (getattr(self, "_memory_in", None) or {}).get("thread") or []
             save_window_memory(self.root, {**entry, "steps": list(getattr(self, "done_steps", []))[-12:],
                                            "thread": (list(prior) + [entry])[-4:]})
@@ -8804,7 +9106,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 last = load_window_memory(root)
                 prev = str((last or {}).get("brain") or "")
                 prev = "Haiku" if prev == "haiku" else prev
-                if prev in _brains.config()["drivers"] and (
+                if (prev in _brains.config()["drivers"] or prev == _brains.NYX1) and (
                     prev != _brains.BROWSER or _brains.no_api_enabled()
                 ):
                     brain = prev
@@ -8884,9 +9186,19 @@ async def _run_cli(args: argparse.Namespace) -> int:
         try:
             resume: dict[str, Any] | None = None
             spent = {"tokens": 0, "calls": 0}
+            local = brain == _brains.NYX1 and not voice
+            import nyx1_eye
+            nyx1_eye.switches(local)
+            if local:
+                import contextlib
+                import nyx1_brain
+                tell = lambda s, c: overlay.show(s, c) if overlay else None      # noqa: E731
             for attempt in range(4):
               try:
-               async with model_policy.connect_selected(cfg, model=model, purpose="voice" if voice else "chat") as session:
+               session_context = (nyx1_brain.connect(args.goal, lambda s: print(s, flush=True), tell)
+                                  if local else model_policy.connect_selected(
+                                      cfg, model=model, purpose="voice" if voice else "chat"))
+               async with session_context as session:
                     agent = StreamAgent(session, desk, bus=ev.bus, root=root,
                                         log=lambda s: print(s, flush=True))
                     agent._resume = resume
