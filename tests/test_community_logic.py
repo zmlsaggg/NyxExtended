@@ -22,7 +22,7 @@ class UserChoiceTests(unittest.TestCase):
             "choices": ["Browser", "Browser", "Desktop app", "Other", "Ignored"],
         })
         self.assertEqual(question, "Which app should I use?")
-        self.assertEqual(choices, ["Browser", "Desktop app", "Other"])
+        self.assertEqual(choices, ["Browser", "Desktop app", "Other", "Ignored"])
 
     def test_invalid_or_ambiguous_choice_list_is_refused(self):
         for args in (

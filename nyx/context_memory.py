@@ -53,35 +53,39 @@ def run(op: str, project: str, key: str = "", text: str = "", db_path: str | Pat
     elif key:
         key = _label(key, "key")
 
-    with sqlite3.connect(db_file, timeout=3) as db:
-        db.execute("PRAGMA secure_delete=ON")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS project_facts "
-            "(project TEXT NOT NULL, key TEXT NOT NULL, fact TEXT NOT NULL, "
-            "PRIMARY KEY(project, key))"
-        )
-        if op == "remember":
-            fact = _fact(text)
+    db = sqlite3.connect(db_file, timeout=3)
+    try:
+        with db:
+            db.execute("PRAGMA secure_delete=ON")
             db.execute(
-                "INSERT INTO project_facts(project, key, fact) VALUES(?, ?, ?) "
-                "ON CONFLICT(project, key) DO UPDATE SET fact=excluded.fact",
-                (project, key, fact),
+                "CREATE TABLE IF NOT EXISTS project_facts "
+                "(project TEXT NOT NULL, key TEXT NOT NULL, fact TEXT NOT NULL, "
+                "PRIMARY KEY(project, key))"
             )
-            return {"status": "saved", "project": project, "key": key}
-        if op == "forget":
-            removed = db.execute(
-                "DELETE FROM project_facts WHERE project=? AND key=?", (project, key)
-            ).rowcount
-            return {"status": "forgotten" if removed else "not_found", "removed": removed}
-        if key:
-            rows = db.execute(
-                "SELECT key, fact FROM project_facts WHERE project=? AND key=?",
-                (project, key),
-            ).fetchall()
-        else:
-            rows = db.execute(
-                "SELECT key, fact FROM project_facts WHERE project=? ORDER BY key LIMIT 20",
-                (project,),
-            ).fetchall()
-    return {"status": "recalled", "project": project,
-            "items": [{"key": name, "text": fact} for name, fact in rows]}
+            if op == "remember":
+                fact = _fact(text)
+                db.execute(
+                    "INSERT INTO project_facts(project, key, fact) VALUES(?, ?, ?) "
+                    "ON CONFLICT(project, key) DO UPDATE SET fact=excluded.fact",
+                    (project, key, fact),
+                )
+                return {"status": "saved", "project": project, "key": key}
+            if op == "forget":
+                removed = db.execute(
+                    "DELETE FROM project_facts WHERE project=? AND key=?", (project, key)
+                ).rowcount
+                return {"status": "forgotten" if removed else "not_found", "removed": removed}
+            if key:
+                rows = db.execute(
+                    "SELECT key, fact FROM project_facts WHERE project=? AND key=?",
+                    (project, key),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT key, fact FROM project_facts WHERE project=? ORDER BY key LIMIT 20",
+                    (project,),
+                ).fetchall()
+        return {"status": "recalled", "project": project,
+                "items": [{"key": name, "text": fact} for name, fact in rows]}
+    finally:
+        db.close()
