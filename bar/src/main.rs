@@ -1170,6 +1170,11 @@ impl App {
                                             let _ = writeln!(f, "[multitask] opened Nyx child pid={} task={}", pid, task.chars().take(120).collect::<String>());
                                         }
                                     } else {
+                                        // Release the reserved slot so a later independent subtask can retry.
+                                        {
+                                            let mut sh = shared.lock().unwrap();
+                                            sh.multi_spawned = sh.multi_children.len();
+                                        }
                                         if let Some(ref mut f) = log_file {
                                             let _ = writeln!(f, "[multitask] failed to launch child for task={}", task.chars().take(120).collect::<String>());
                                         }
