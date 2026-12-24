@@ -483,7 +483,7 @@ impl Gfx {
             let _ = self.dc.SetTarget(None);
             self.target = None;
             self.ctx.Flush();
-            self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)?;
+            self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
         }
         self.size = (w, h);
         self.ensure_target()
