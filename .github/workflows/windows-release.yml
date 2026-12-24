@@ -8,6 +8,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      upstream_sync:
+        description: "Validation run started by the scheduled upstream runtime sync"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -97,7 +103,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Adaptive action / repeat tests failed" }
 
       - name: Upload installer from this code change
-        if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Sync upstream Nyx runtime functions')
+        if: (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Sync upstream Nyx runtime functions')) && !(github.event_name == 'workflow_dispatch' && inputs.upstream_sync)
         uses: actions/upload-artifact@v7.0.2
         with:
           name: Nyx-${{ steps.version.outputs.value }}-x64-setup
