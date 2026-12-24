@@ -169,6 +169,38 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TypedPickTests(unittest.TestCase):
+    """12-23 web-form: the choice typed into a dropdown left it empty."""
+    def picked(self, steps, open_cmb=None):
+        import pick
+        from unittest import mock
+        chosen = []
+        agent = _agent(FakeSession([]))
+        agent.root, agent._open_cmb = 1, open_cmb
+        agent.payload = mock.MagicMock(arm="", tile_map=None, scene_id=1, intent_id=1, candidates=())
+        agent._skip_filled = lambda acts: (acts, [])
+        agent._viewport_text = lambda: ""
+        with mock.patch.object(pick, "close_open", lambda root: ["Country"]), \
+                mock.patch.object(pick, "combo_with_option", lambda root, said: "Country" if said == "United Kingdom" else None), \
+                mock.patch.object(pick, "select_option", lambda root, combo, option: (chosen.append((combo, option)) or True, option)):
+            out = asyncio.run(asyncio.wait_for(agent.handle_act(_call("a", "act", {"steps": steps})), 10))
+        return chosen, out[0].get("status"), agent.agent.executed
+
+    def test_select_all_between_click_and_text(self):
+        got = self.picked([{"op": "click", "target_label": "Cmb:Country"}, {"op": "key", "keys": "ctrl+a"},
+                           {"op": "type", "text": "United Kingdom"}, {"op": "key", "keys": "enter"}])
+        self.assertEqual(got, ([("Country", "United Kingdom")], "advanced", []))
+
+    def test_typed_one_act_after_the_list_was_opened(self):
+        for first in ([], [{"op": "key", "keys": "ctrl+a"}]):
+            got = self.picked(first + [{"op": "type", "text": "United Kingdom"}, {"op": "key", "keys": "enter"}], "Country")
+            self.assertEqual(got, ([("Country", "United Kingdom")], "advanced", []))
+
+    def test_click_then_text_still_picks(self):
+        got = self.picked([{"op": "click", "target_label": "Cmb:Country"}, {"op": "type", "text": "United Kingdom"}])
+        self.assertEqual(got, ([("Country", "United Kingdom")], "advanced", []))
+
+
 class FrameStampTests(unittest.TestCase):
     def test_step_stamp_is_anchored_to_the_frame_not_the_bus(self):
         # review #375: the model acts on a frame up to 1 s old. The step must
