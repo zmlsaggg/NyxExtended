@@ -168,12 +168,16 @@ def main() -> int:
     # A true add/add collision has no common base and is left for manual resolution/retry.
     if not hard_conflicts:
         META.parent.mkdir(parents=True, exist_ok=True)
-        META.write_text(json.dumps({"upstream_sha": upstream_ref}, indent=2) + "\n",
-                        encoding="utf-8", newline="")
-        updated.append(".github/upstream-sync.json")
+        next_meta = json.dumps({"upstream_sha": upstream_ref}, indent=2) + "\n"
+        previous_meta = META.read_text(encoding="utf-8") if META.exists() else None
+        if previous_meta != next_meta:
+            META.write_text(next_meta, encoding="utf-8", newline="")
+            updated.append(".github/upstream-sync.json")
 
+    runtime_changed = any(path != ".github/upstream-sync.json" for path in updated)
     write_summary(updated, conflicts, skipped)
     set_output("changed", "true" if updated else "false")
+    set_output("runtime_changed", "true" if runtime_changed else "false")
     if conflicts:
         print("Overlapping hunks kept from NyxExtended; independent upstream hunks were still merged:")
         for path in conflicts:
