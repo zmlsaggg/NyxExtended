@@ -406,19 +406,35 @@ float4 renderSkinOrb(float2 px, float theme)
     float pulse = 0.5 + 0.5 * sin(t * (state > 1.5 && state < 2.5 ? 5.2 : 2.2));
     float3 col = float3(0.015, 0.025, 0.06);
     float alpha = 0.0, glow = 0.0;
-    if (theme < 1.5) // Alice: purple disc and white stylized A
+    if (theme < 1.5) // Alice: Yandex-inspired violet sphere and rounded hollow triangular mark
     {
-        float disc = 1.0 - smoothstep(0.91, 1.02, r);
-        float rim = exp(-abs(r - 0.88) * 38.0);
-        float y = p.y;
-        float side = abs(abs(p.x) - (y + 0.34) * 0.43);
-        float glyphSides = (1.0 - smoothstep(0.035, 0.075, side)) * step(-0.34, y) * (1.0 - step(0.30, y));
-        float crossbar = (1.0 - smoothstep(0.035, 0.075, abs(y - 0.105))) * step(abs(p.x), 0.17);
-        float glyph = saturate(max(glyphSides, crossbar));
-        col = lerp(float3(0.25, 0.12, 0.76), float3(0.43, 0.22, 0.96), pulse * 0.22);
-        col += float3(0.30, 0.17, 0.55) * rim;
-        col = lerp(col, float3(1.0, 0.99, 1.0), glyph);
-        alpha = disc; glow = rim * 0.6 + glyph * 0.3;
+        float breathe = 0.5 + 0.5 * sin(t * 1.35);
+        float spin = 0.055 * sin(t * 0.32);
+        float2 q = float2(p.x * cos(spin) - p.y * sin(spin),
+                          p.x * sin(spin) + p.y * cos(spin));
+        float disc = 1.0 - smoothstep(0.925 + 0.012 * breathe, 1.015, r);
+        float rim = exp(-abs(r - 0.91) * 34.0);
+        float radial = saturate(0.5 + 0.5 * q.y);
+        float sweep = 0.5 + 0.5 * sin(atan2(q.y, q.x) * 2.0 - t * 0.72);
+        float3 violet = lerp(float3(0.31, 0.055, 0.78), float3(0.47, 0.20, 1.0), radial);
+        violet = lerp(violet, float3(0.75, 0.12, 0.92), sweep * 0.18);
+        violet += float3(0.14, 0.10, 0.30) * exp(-length(q - float2(-0.34, 0.48)) * 4.0);
+        // Three softly rounded sides, wider at the base, form the hollow Alice emblem.
+        float y01 = saturate((q.y + 0.255) / 0.57);
+        float outerHalf = 0.315 * (1.0 - y01) + 0.012;
+        float innerHalf = max(0.0, 0.205 * (1.0 - saturate((q.y + 0.155) / 0.385)));
+        float verticalOuter = smoothstep(-0.285, -0.245, q.y) * (1.0 - smoothstep(0.265, 0.315, q.y));
+        float verticalInner = smoothstep(-0.19, -0.15, q.y) * (1.0 - smoothstep(0.15, 0.19, q.y));
+        float outerMark = (1.0 - smoothstep(outerHalf - 0.018, outerHalf + 0.018, abs(q.x))) * verticalOuter;
+        float innerMark = (1.0 - smoothstep(innerHalf - 0.015, innerHalf + 0.015, abs(q.x))) * verticalInner;
+        float mark = saturate(outerMark - innerMark);
+        float markGlow = exp(-abs(abs(q.x) - outerHalf) * 24.0) * verticalOuter;
+        float glint = exp(-length(q - float2(-0.38, 0.56)) * 26.0);
+        col = violet + float3(0.18, 0.12, 0.30) * rim;
+        col += float3(0.68, 0.42, 1.0) * (markGlow * 0.28 + glint * 0.42);
+        col = lerp(col, float3(1.0, 0.985, 1.0), mark);
+        alpha = disc;
+        glow = rim * 0.52 + markGlow * 0.2 + glint * 0.22;
     }
     else if (theme < 2.5) // Cortana: electric-blue concentric ring
     {
@@ -432,17 +448,34 @@ float4 renderSkinOrb(float2 px, float theme)
         col += float3(0.36, 0.82, 1.0) * (outer * 0.65 + inner * 0.42);
         alpha = saturate(glow * 0.88 + exp(-abs(r - 0.58) * 9.0) * 0.12);
     }
-    else if (theme < 3.5) // Siri: opalescent light ribbons and luminous core
+    else if (theme < 3.5) // Siri: translucent glass orb with crossing animated pink, green and cyan ribbons
     {
-        float phase = a * 1.75 + r * 9.2 - t * 1.28 + sin(a * 3.0 + t * 0.8) * 0.42;
-        float ribbonA = exp(-abs(sin(phase)) * 8.0) * exp(-abs(r - 0.57) * 2.4);
-        float ribbonB = exp(-abs(sin(phase * 0.72 + 1.4)) * 10.0) * exp(-abs(r - 0.34) * 3.0);
-        float core = exp(-r * 4.0);
-        float3 hue = skinWheel(frac(phase / 6.28318 + t * 0.045));
-        glow = ribbonA * 0.9 + ribbonB * 0.62 + core * 0.36;
-        col = float3(0.035, 0.045, 0.11) + hue * (ribbonA * 0.9 + ribbonB * 0.62 + core * 0.24);
-        col += float3(0.58, 0.78, 1.0) * exp(-abs(r - 0.91) * 24.0) * 0.34;
-        alpha = saturate(glow * 0.86 + core * 0.16);
+        float rot = 0.12 * sin(t * 0.28);
+        float2 q = float2(p.x * cos(rot) - p.y * sin(rot),
+                          p.x * sin(rot) + p.y * cos(rot));
+        float x = q.x, y = q.y;
+        float inside = 1.0 - smoothstep(0.69, 0.94, r);
+        float drift = t * 1.18;
+        float curvePink = 0.16 * sin(x * 3.15 - drift) + 0.075 * x;
+        float curveCyan = -0.19 * sin(x * 2.75 + drift * 0.78) - 0.10 * x + 0.015;
+        float curveGreen = 0.16 * sin(y * 3.2 + drift * 0.86) + 0.055 * y;
+        float pink = exp(-abs(y - curvePink) * 34.0) * inside;
+        float cyan = exp(-abs(y - curveCyan) * 38.0) * inside;
+        float green = exp(-abs(x - curveGreen) * 34.0) * inside;
+        float crossing = exp(-length(q) * 5.2);
+        float innerGlow = exp(-length(q - float2(0.0, 0.02)) * 7.0);
+        float rim = exp(-abs(r - 0.91) * 28.0);
+        float spec = exp(-length(q - float2(-0.34, 0.48)) * 23.0);
+        float3 glass = float3(0.018, 0.035, 0.105) + float3(0.035, 0.10, 0.22) * (1.0 - r);
+        float3 ribbons = float3(1.0, 0.19, 0.48) * pink
+                       + float3(0.10, 0.94, 0.65) * green
+                       + float3(0.12, 0.72, 1.0) * cyan;
+        col = glass + ribbons * 0.72 + ribbons * crossing * 0.25;
+        col += float3(0.46, 0.78, 1.0) * (rim * 0.38 + spec * 0.5);
+        col += float3(0.82, 0.92, 1.0) * innerGlow * 0.18;
+        col += skinWheel(frac(a / 6.28318 + t * 0.035)) * rim * 0.12;
+        glow = pink * 0.75 + green * 0.72 + cyan * 0.8 + innerGlow * 0.28;
+        alpha = saturate(inside * (0.32 + glow * 0.62) + rim * 0.18 + spec * 0.08);
     }
     else if (theme < 4.5) // Alexa: cyan-blue ring and speech tail
     {
