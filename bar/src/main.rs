@@ -1497,7 +1497,7 @@ impl App {
             self.stop_rect = Rect::default();
         }
         self.input_rect = if (state == HudState::Idle && !voice_on) || voice_on
-            || (state == HudState::Working && self.editing) {
+            || state == HudState::Working {
             Rect::new(pill_x, PILL_Y, PILL_W - 200.0, pill_h)
         } else { Rect::default() };
 
@@ -1758,7 +1758,8 @@ impl App {
             }
 
             // Top bar text / input
-            if (state == HudState::Idle && !voice_on) || (voice_on && editing) {
+            if (state == HudState::Idle && !voice_on) || (voice_on && editing)
+                || state == HudState::Working {
                 if let Some((ref lay, lw, lh)) = input_layout {
                     let ty = if lh > 24.0 { PILL_Y + 12.0 } else { PILL_Y + (PILL_MIN_H - lh) * 0.5 };
                     let full = Color::rgba(0.96, 0.97, 1.0, 0.98);
@@ -1783,6 +1784,10 @@ impl App {
                     let hint = if let Some(ki) = editing_key_now {
                         hint_owned = format!("Paste {} and press Enter (empty clears)…", KEY_SLOTS[ki].0);
                         hint_owned.as_str()
+                    } else if state == HudState::Working && editing {
+                        "Type a change and press Enter to steer…"
+                    } else if state == HudState::Working {
+                        "Click to steer · type a change while Nyx works…"
                     } else if editing && voice_on {
                         "Type a message and press Enter to speak live…"
                     } else if editing {
