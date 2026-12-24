@@ -243,7 +243,6 @@ struct App {
     allow_user_clicks: bool,
     wake_word: bool,
     is_multi_child: bool,
-    multi_children: Vec<Child>,
     orb_pulse_at: Option<Instant>,
     custom_pos: bool,
     drag_mode: u8, // 0 none, 1 move widget, 2 resize orb
@@ -257,9 +256,6 @@ struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        for child in self.multi_children.drain(..) {
-            kill_tree(child.id());
-        }
         if let Ok(mut shared) = self.shared.lock() {
             for child in shared.multi_children.drain(..) {
                 kill_tree(child.id());
@@ -710,9 +706,6 @@ impl App {
         // Multi-task mode is demand-driven: a second Nyx window is created only
         // when the Live agent explicitly splits off an independent subtask.
         if !self.multi_window {
-            for child in self.multi_children.drain(..) {
-                kill_tree(child.id());
-            }
             if let Ok(mut shared) = self.shared.lock() {
                 for child in shared.multi_children.drain(..) {
                     kill_tree(child.id());
@@ -2285,7 +2278,6 @@ fn main() -> windows::core::Result<()> {
         let allow_user_clicks = ui_prefs.get("allow_user_clicks").and_then(|v| v.as_bool()).unwrap_or(false);
         let wake_word = ui_prefs.get("wake_word").and_then(|v| v.as_bool()).unwrap_or(false);
         let is_multi_child = std::env::var("NYX_MULTITASK_CHILD").map(|v| v == "1").unwrap_or(false);
-        let mut multi_children: Vec<Child> = Vec::new();
         let initial_task = std::env::var("NYX_INITIAL_TASK").unwrap_or_default();
         let base_dpi;
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -2399,7 +2391,6 @@ fn main() -> windows::core::Result<()> {
             allow_user_clicks,
             wake_word,
             is_multi_child,
-            multi_children,
             orb_pulse_at: None,
             custom_pos: custom_pos || is_multi_child,
             drag_mode: 0,
