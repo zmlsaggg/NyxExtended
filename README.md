@@ -197,6 +197,26 @@ Community inspiration: the interactive choice prompt and reconnect handoff were 
 inspired by [@verziqp-ops's Nyx enhancements](https://github.com/verziqp-ops/Nyx/pull/1).
 Thanks to both for sharing their experiments.
 
+## Live-agent research and added features
+
+The recent [OpenAI Skydive](https://openai.com/index/meet-skydive/) and its [feature guide](https://learn.chatgpt.com/docs/features/skydive) informed this round of UX work. Nyx already streams the desktop and voice while a session runs; this update adds typed steering during ordinary tasks, adjustable cursor speed, user-editable custom instructions, and a confirmed per-project memory reset.
+
+A few open-source projects reviewed for ideas:
+
+- [UI-TARS Desktop](https://github.com/bytedance/UI-TARS-desktop) — visual GUI operation, local and remote operators, visual feedback. The repository is archived by its owner; it is referenced, not adopted as a dependency.
+- [OpenLive](https://github.com/katipally/openlive) — on-device VAD, speech recognition/synthesis and barge-in for voice agents.
+- [Gander](https://github.com/Omni-Interaction-Gander/Omni-Interaction-Agent) — full-duplex voice, continuous audio-visual perception and asynchronous long-running tasks.
+- [Open Interpreter 01](https://github.com/openinterpreter/01) — voice-first desktop/mobile interface with app, browser and file operations. Its AGPL-3.0 code is reference-only.
+- [Alice DesktopAI](https://github.com/wingblow/Alice-DesktopAI) — voice assistant UX, MCP tools and persistent memory.
+
+These repositories were reviewed for architecture and feature inspiration; no source code from them was copied into NyxExtended.
+
+**Custom instructions:** create or edit the file at %LOCALAPPDATA%/Nyx/custom_instructions.md. Nyx reads up to 4,000 characters as personal preferences. They do not override safety rules, tool permissions or confirmation prompts.
+
+**Cursor speed:** Settings → Mouse speed → Slow / Normal / Fast. The setting controls the on-screen cursor animation speed.
+
+**Project memory:** ask Nyx to clear a named project's saved notes; the reset requires confirmation.
+
 ## License
 
 The upstream repository currently does not declare a license. Until licensing is clarified upstream, do not assume that this fork grants additional rights to redistribute or relicense upstream code. See the [original repository](https://github.com/Kryzern/Nyx) for the source project's current licensing status.
