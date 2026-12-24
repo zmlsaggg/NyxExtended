@@ -65,6 +65,8 @@ jobs:
         shell: pwsh
         run: |
           $python = Resolve-Path ".\installer\build\Nyx\python\python.exe"
+          & $python -m py_compile scripts/sync_upstream_functions.py
+          if ($LASTEXITCODE -ne 0) { throw "Upstream sync script syntax check failed" }
           & $python -m unittest discover -s tests -p "test_voice.py"
           if ($LASTEXITCODE -ne 0) { throw "Voice tests failed" }
           & $python -m unittest discover -s tests -p "test_realtime_provider.py"
