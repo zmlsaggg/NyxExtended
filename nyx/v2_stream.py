@@ -8362,6 +8362,8 @@ class StreamAgent:
                                             result = {"ok": False,
                                                       "status": "halted" if self._overridden() else "no_answer",
                                                       "message": "No choice was received. Do not assume permission; stop or explain what is needed."}
+                                            if not self._overridden():
+                                                overlay.show("working", "No choice received")
                                         else:
                                             overlay.show("working", "Continuing")
                                             result = {"ok": True, "status": "user_chose", "answer": answer,

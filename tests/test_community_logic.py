@@ -53,6 +53,12 @@ class UserChoiceTests(unittest.TestCase):
             ["Yes", "No"], timeout_s=1, cancelled=lambda: True, answers=answers))
         self.assertIsNone(got)
 
+    def test_choice_wait_times_out_without_inventing_an_answer(self):
+        answers: queue.Queue[str] = queue.Queue()
+        got = asyncio.run(v2_stream.wait_for_user_choice(
+            ["Yes", "No"], timeout_s=0, answers=answers))
+        self.assertIsNone(got)
+
 
 class ReconnectTests(unittest.TestCase):
     def test_reconnect_note_restates_original_goal_and_progress(self):
