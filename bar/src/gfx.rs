@@ -472,6 +472,23 @@ impl Gfx {
         Ok(())
     }
 
+    pub fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        let w = w.max(1);
+        let h = h.max(1);
+        if self.size == (w, h) {
+            return Ok(());
+        }
+        unsafe {
+            // Release every reference to the old back buffer before ResizeBuffers.
+            let _ = self.dc.SetTarget(None);
+            self.target = None;
+            self.ctx.Flush();
+            self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        }
+        self.size = (w, h);
+        self.ensure_target()
+    }
+
     pub fn layout_text(
         &self,
         text: &str,

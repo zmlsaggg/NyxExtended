@@ -36,7 +36,11 @@ class Audit:
             out.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
-def selected_provider():
+def selected_provider(purpose="voice"):
+    # The HUD setting is explicitly a speech-to-speech provider. Typed tasks must
+    # continue to use Gemini Live even when OpenAI/Grok is selected for the mic.
+    if purpose != "voice":
+        return "google"
     try:
         value = json.loads(SETTINGS.read_text(encoding="utf-8")).get("voice_provider", "google")
     except (OSError, ValueError, AttributeError):
@@ -51,13 +55,33 @@ def selected_provider():
 
 def api_key(provider):
     env_name, target = PROVIDER_KEYS[provider]
-    value = os.environ.get(env_name, "").strip()
-    if value:
-        return value
+    aliases = (env_name, "GOOGLE_API_KEY") if provider == "google" else (env_name,)
+    for name in aliases:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+
+    # Use Nyx's common resolver so the Brain auto-detection and the actual
+    # connection read exactly the same Credential Manager/.secrets sources.
+    # This avoids a false "no key" mode when one reader can see the saved key
+    # but a second reader cannot decode it.
+    try:
+        from api_brain import find_api_key
+        for name in aliases:
+            value = find_api_key(name)
+            if value:
+                return value.strip()
+    except Exception:
+        pass
+
+    # Keep compatibility with older portable installs if api_brain is unavailable.
     try:
         import win32cred
         entry = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
-        return entry["CredentialBlob"].decode("utf-16-le").strip()
+        blob = entry.get("CredentialBlob", "")
+        if isinstance(blob, bytes):
+            return blob.decode("utf-16-le").strip()
+        return str(blob).strip()
     except Exception:
         return ""
 
@@ -113,7 +137,7 @@ async def connect(client, purpose, config, *, model=LIVE):
 async def connect_selected(config, *, model=LIVE, purpose="chat"):
     """Connect using the Voice AI choice saved by the Nyx bar."""
     authorize(model, purpose)
-    provider = selected_provider()
+    provider = selected_provider(purpose)
     if provider == "google":
         from google import genai
         key = api_key("google")

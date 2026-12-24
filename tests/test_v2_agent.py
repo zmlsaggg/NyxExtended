@@ -52,6 +52,24 @@ class ScriptedLiveSession:
 
 
 class ResolveTests(unittest.TestCase):
+    def test_click_goes_beside_a_popup(self) -> None:
+        from bg_input import beside_popup
+        # The Reddit sign-in of 12-24, as pixels of its picture: the bubble with its shadow over the Password box.
+        box, bubble, eye = (504, 469, 872, 525), (603, 430, 881, 508), (832, 484, 856, 508)
+        x, y = beside_popup((688, 497), box, [bubble], [eye])
+        self.assertTrue(504 < x < 872 and 469 < y < 525)
+        self.assertFalse(603 <= x < 881 and 430 <= y < 508)
+        self.assertEqual(beside_popup((688, 497), box, []), (688, 497))                          # nothing open
+        self.assertEqual(beside_popup((740, 470), (620, 450, 864, 492), [bubble]), (740, 470))   # the bubble's own entry
+        self.assertEqual(beside_popup((688, 497), box, [(0, 0, 1900, 1900)]), (688, 497))        # no free spot
+
+    def test_keys_leave_the_users_own_cursor_alone(self) -> None:
+        import v2_agent
+        from unittest import mock
+        for cls, moves in (("Chrome_WidgetWin_1", False), ("Notepad", False), ("GHOST_WindowClass", True)):
+            with mock.patch("win32gui.GetClassName", return_value=cls):
+                self.assertEqual(v2_agent._keys_follow_pointer(1), moves)
+
     def test_closest_label(self) -> None:
         from v2_agent import closest_label
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 from live_perception import ControlCandidate, LivePerceptionPipeline
+import nyx1_eye
 from os_events import OsEvents, SceneBus, Stamp, list_monitors
 from v2_contract import Decision, Observation, Point, Rect
 from v2_executor import Executor, Step, StepResult
@@ -414,6 +415,13 @@ def value_point(root: int, label: str) -> tuple[int, int] | None:
         return None
 
 
+def _button_sized(bounds: Rect) -> bool:
+    """A named box this small is a tool, not a page (12-23 Method Draw, miniPaint: every tool is a plain
+    <div>, and naming one was refused as "the whole page"). SLIP_SMALL_SURFACE=0 refuses it as before."""
+    w, h = bounds[2] - bounds[0], bounds[3] - bounds[1]
+    return os.environ.get("SLIP_SMALL_SURFACE", "1") != "0" and 0 < w <= 220 and 0 < h <= 120
+
+
 def closest_label(label: str, candidates):
     """The enabled control whose name shares the most words with `label`, if it clearly
     beats the runner-up and covers most of the label (never a one-word coincidence)."""
@@ -459,6 +467,22 @@ def closest_label(label: str, candidates):
     if len(scored) > 1 and scored[1][0] >= best[0] - 0.15 and scored[1][2].label != best[2].label:
         return None
     return best[2]
+
+
+# Apps that send a key to the panel under the REAL mouse. Everywhere else the key goes to the focused window, and moving
+# the user's own cursor at every key press only grabbed it from their hand (12-24: every Enter in Chrome).
+_POINTER_KEY_CLASSES = ("GHOST_WindowClass", "UnrealWindow", "UnityContainerWndClass")
+
+
+def _keys_follow_pointer(root: int) -> bool:
+    mode = os.environ.get("SLIP_KEY_POINTER", "1")
+    if mode in ("0", "all"):
+        return mode == "all"
+    try:
+        import win32gui
+        return win32gui.GetClassName(root) in _POINTER_KEY_CLASSES
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -802,6 +826,15 @@ class ClosedLoopAgent:
                 matches = pre
         if wanted_role and not exact:
             matches = [c for c in matches if str(c.control_type) == wanted_role]
+        if len(matches) > 1 and os.environ.get("SLIP_INNER_CONTROL", "1") != "0":
+            # 12-23 cart table: Chrome names a cell after the button in it, and the middle of the wide
+            # cell is not on the button. Of a box and a control inside it with one name, take the control.
+            def _holds(outer, inner):
+                o, i = outer.bounds, inner.bounds
+                return (outer is not inner and str(inner.control_type) in _CLICKABLE and str(outer.control_type) not in _CLICKABLE
+                        and outer.label.strip().casefold() == inner.label.strip().casefold()
+                        and o[0] - 2 <= i[0] and o[1] - 2 <= i[1] and i[2] <= o[2] + 2 and i[3] <= o[3] + 2)
+            matches = [c for c in matches if not any(_holds(c, o) for o in matches)] or matches
         if len(matches) == 1:
             return matches[0], None
         if len(matches) > 1:
@@ -853,13 +886,14 @@ class ClosedLoopAgent:
         if spec.op in ("click", "double", "right"):
             pt = spec.point
             resolved_uniquely = False
+            described = False           # the label describes something nameless; nyx-1 was not sure where it is
             resolve_err: str | None = None
             # Resolve unique UIA label first (stripping role prefixes like Menu:/Btn:); otherwise snap + verify.
             if spec.target_label and candidates:
                 unique, resolve_err = self._resolve_unique_candidate(spec.target_label, candidates, pt)
                 if unique is not None:
                     # A surface name identifies a coordinate system, not a button.
-                    if str(unique.control_type) in ("50025", "50026", "50030", "50033") or \
+                    if (str(unique.control_type) in ("50025", "50026", "50030", "50033") and not _button_sized(unique.bounds)) or \
                             unique.label.strip().casefold() in ("drawing canvas", "canvas", "drawing area"):
                         l, t, r, b = unique.bounds
                         if not pt or not (l <= pt[0] < r and t <= pt[1] < b):
@@ -877,7 +911,14 @@ class ClosedLoopAgent:
                     resolved_uniquely = True
                 elif pt is not None:
                     _, clean_label = self._split_role_label(spec.target_label)
-                    pt = snap_uia_candidate(pt, clean_label, candidates)
+                    if nyx1_eye.on() and root and not resolve_err:
+                        # It described something with no name and gave its own point: nyx-1 looks for the exact one.
+                        seen = nyx1_eye.point(root, clean_label, pt)
+                        if seen is not None:
+                            pt, resolved_uniquely = seen, True
+                        described = seen is None and not strict
+                    if not described and not resolved_uniquely:
+                        pt = snap_uia_candidate(pt, clean_label, candidates)
             if pt is None and not spec.target_label and root:
                 # Game view: a click with no point means "at the crosshair" (window centre).
                 try:
@@ -915,6 +956,11 @@ class ClosedLoopAgent:
                 _, clean_label = self._split_role_label(spec.target_label)
                 pt = ocr_point(root, clean_label)
                 resolved_uniquely = pt is not None
+            if pt is None and spec.target_label and not resolve_err and root and nyx1_eye.on():
+                # No name and no readable words: let nyx-1 look for it.
+                _, clean_label = self._split_role_label(spec.target_label)
+                pt = nyx1_eye.point(root, clean_label)
+                resolved_uniquely = pt is not None
             if pt is None and spec.target_label and not resolve_err and _resolve_on():
                 # Resolve, don't refuse (12-18 real set: 36 "label not found"): the closest
                 # name on screen by words, if one clearly wins.
@@ -931,7 +977,8 @@ class ClosedLoopAgent:
                 # Amazon filter checkboxes missed by a few pixels, "you clicked slightly above").
                 pt = snap_to_control(pt, candidates)
             if not resolved_uniquely:
-                mismatch = self._verify_click_point(pt, spec.target_label, candidates)
+                # A description is not a name to compare: keep the model's own point, as for a click with no label.
+                mismatch = self._verify_click_point(pt, None if described else spec.target_label, candidates)
                 if mismatch is not None:
                     return None, mismatch
             region = evidence_region(pt, bounds, spec.expected_change_rect, pad_px=self.pad_px)
@@ -964,9 +1011,36 @@ class ClosedLoopAgent:
             lab = spec.target_label or ""
             field = lab.split(":", 1)[1].strip() if lab.lower().startswith(("edit:", "cmb:")) else None
 
+            around = sorted((tuple(int(v) for v in k.bounds) for k in candidates or []
+                             if k.bounds and k.bounds[0] <= pt[0] < k.bounds[2] and k.bounds[1] <= pt[1] < k.bounds[3]),
+                            key=lambda q: (q[2] - q[0]) * (q[3] - q[1]))
+            box = around[0] if around and resolved_uniquely and root else None
+            inner = [q for q in (tuple(int(v) for v in k.bounds) for k in candidates or [] if k.bounds)
+                     if box and q != box and box[0] <= q[0] and box[1] <= q[1] and q[2] <= box[2] and q[3] <= box[3]]
+
+            def _aim(p):
+                if not box or os.environ.get("SLIP_BESIDE_POPUP", "1") == "0":
+                    return p
+                # Looked at now, not when the steps were planned: typing the user name is what opens the bubble.
+                try:
+                    import bg_input
+                    to = bg_input.beside_popup((p[0] + ml, p[1] + mt), box, bg_input.popup_rects(root), inner)
+                    return (to[0] - ml, to[1] - mt)
+                except Exception:
+                    return p
+
             def _click(c=cmd, p=local, f=field):
                 self.desk.expect_field = f
-                return self._run_desk([f"{c} {p[0]} {p[1]}"], root)
+                at = _aim(p)
+                try:
+                    return self._run_desk([f"{c} {at[0]} {at[1]}"], root)
+                except RuntimeError as exc:
+                    # A popup opened under the click; nothing was pressed yet. Once more, beside it.
+                    if "Button changed before activation" not in str(exc):
+                        raise
+                    time.sleep(0.15)
+                    at = _aim(p)
+                    return self._run_desk([f"{c} {at[0]} {at[1]}"], root)
             return Step(
                 name=f"agent_{spec.op}_{obs.scene_id}_{index}",
                 action=_click,
@@ -1066,7 +1140,7 @@ class ClosedLoopAgent:
             held = getattr(spec, "hold_ms", 0)
             def action(k=normalize_keys(spec.keys), h=held, ml=ml, mt=mt):
                 cmds = [f"keyhold {h} {k}" if h else f"key {k}"]
-                if (root and os.environ.get("SLIP_KEY_POINTER", "1") != "0"
+                if (root and _keys_follow_pointer(root)
                         and not getattr(self.desk, "background", False)):
                     # Apps like Blender send a shortcut to the panel under the mouse, not to
                     # the focused window: with the pointer outside, Shift+A did nothing (12-19).
@@ -1103,7 +1177,8 @@ class ClosedLoopAgent:
                     and os.environ.get("SLIP_KEY_FAST", "1") != "0"):
                 # A game's arrow tap shows within a frame or two, or not at all (that direction
                 # cannot move): 12-19 bar, each no-op tap waited out 2-3.5 s.
-                timeout_ms = min(timeout_ms or 250, 250)
+                # The next tap of a run needs no more than that frame (12-23: 92 ms a key); the run as a whole is checked.
+                timeout_ms = min(timeout_ms or 250, int(os.environ.get("SLIP_KEY_FAST_MS", "40")))
             if spec.keys.lower().replace(" ", "") in ("ctrl+c", "ctrl+x", "ctrl+insert", "control+c", "control+x"):
                 # Copy changes nothing on screen: held-out explorer-copy (night 12-16) stopped at
                 # Ctrl+C as no_evidence and Ctrl+V never ran. The clipboard changing is the proof

@@ -8,6 +8,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      upstream_sync:
+        description: "Validation run started by the scheduled upstream runtime sync"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -65,6 +71,8 @@ jobs:
         shell: pwsh
         run: |
           $python = Resolve-Path ".\installer\build\Nyx\python\python.exe"
+          & $python -m py_compile scripts/sync_upstream_functions.py
+          if ($LASTEXITCODE -ne 0) { throw "Upstream sync script syntax check failed" }
           & $python -m unittest discover -s tests -p "test_voice.py"
           if ($LASTEXITCODE -ne 0) { throw "Voice tests failed" }
           & $python -m unittest discover -s tests -p "test_realtime_provider.py"
@@ -73,12 +81,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "API brain context tests failed" }
           & $python -m unittest discover -s tests -p "test_no_api_browser_mode.py"
           if ($LASTEXITCODE -ne 0) { throw "No API browser mode tests failed" }
+          $regressionTests = @(
+            "test_model_policy.py",
+            "test_date_field.py",
+            "test_fast_wait.py",
+            "test_long_fixes.py",
+            "test_page_text.py",
+            "test_row_names.py",
+            "test_v2_agent.py",
+            "test_nyx1_brain.py",
+            "test_nyx1_eye.py",
+            "test_nyx1_switches.py"
+          )
+          foreach ($pattern in $regressionTests) {
+            & $python -m unittest discover -s tests -p $pattern
+            if ($LASTEXITCODE -ne 0) { throw "Regression tests failed: $pattern" }
+          }
           & $python -m unittest discover -s tests -p "test_v2_stream.py" -k VoiceSessionTimeoutTests
           if ($LASTEXITCODE -ne 0) { throw "Voice session timeout tests failed" }
           & $python -m unittest discover -s tests -p "test_v2_stream.py" -k RepeatSignatureTests
           if ($LASTEXITCODE -ne 0) { throw "Adaptive action / repeat tests failed" }
 
       - name: Upload installer from this code change
+        if: (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Sync upstream Nyx runtime functions')) && !(github.event_name == 'workflow_dispatch' && inputs.upstream_sync)
         uses: actions/upload-artifact@v7.0.2
         with:
           name: Nyx-${{ steps.version.outputs.value }}-x64-setup
@@ -87,7 +112,7 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release after main build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'Sync upstream Nyx runtime functions')
         uses: softprops/action-gh-release@v3.0.6
         with:
           name: Nyx v${{ steps.version.outputs.value }}

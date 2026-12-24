@@ -1,0 +1,52 @@
+name: Daily upstream runtime sync
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: nyx-upstream-runtime-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch original Nyx
+        run: |
+          git remote add upstream https://github.com/Kryzern/Nyx.git
+          git fetch upstream +refs/heads/main:refs/remotes/upstream/main --no-tags
+
+      - name: Merge upstream runtime functions
+        id: sync
+        run: python scripts/sync_upstream_functions.py upstream/main
+
+      - name: Commit and push safe updates
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- nyx tests requirements.txt .github/upstream-sync.json
+          if git diff --cached --quiet; then
+            echo "No runtime files changed."
+            exit 0
+          fi
+          git commit -m "Sync upstream Nyx runtime functions"
+          git push origin HEAD:main
+
+      - name: Validate runtime updates on Windows
+        if: steps.sync.outputs.runtime_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run windows-release.yml --ref main -f upstream_sync=true

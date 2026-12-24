@@ -1,4 +1,6 @@
 """Shared V2 records. perf_counter_ns clock; primary screen pixels, half-open LTRB."""
+import os
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -38,3 +40,15 @@ class Decision:
     first_output_ns: int | None = None
     tool_ns: int | None = None
     tokens: int | None = None
+
+
+_MARKUP = re.compile(r"</?[a-z][^<>]*>", re.I)
+
+
+def plain_name(name: str | None) -> str:
+    """A control's name without web markup (12-23 Piskel: every tool is named "<div class='tooltip-container'>
+    <div>Eraser tool <span ...", so none could be asked for by name). SLIP_PLAIN_NAMES=0 keeps it raw."""
+    name = (name or "").strip()
+    if "<" not in name or not _MARKUP.search(name) or os.environ.get("SLIP_PLAIN_NAMES", "1") == "0":
+        return name
+    return " ".join(_MARKUP.sub(" ", name).split()) or name
