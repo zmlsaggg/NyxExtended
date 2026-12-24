@@ -143,11 +143,17 @@ def main() -> int:
             # Keep overlapping local hunks, but still apply every independent upstream hunk.
             # --ours resolves only the conflicting sections; the rest of the 3-way merge remains.
             conflicts.append(path)
-            partial = subprocess.run(
-                ["git", "merge-file", "-p", "--ours", "-L", "NyxExtended", "-L", "upstream-base",
-                 "-L", "Kryzern/Nyx", str(ours_file), str(base_file), str(theirs_file)],
-                cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True,
-            )
+            with tempfile.TemporaryDirectory(prefix="nyx-upstream-ours-") as directory:
+                tmp = Path(directory)
+                base_partial, ours_partial, theirs_partial = tmp / "base", tmp / "ours", tmp / "theirs"
+                base_partial.write_text(base, encoding="utf-8", newline="")
+                ours_partial.write_text(ours, encoding="utf-8", newline="")
+                theirs_partial.write_text(theirs, encoding="utf-8", newline="")
+                partial = subprocess.run(
+                    ["git", "merge-file", "-p", "--ours", "-L", "NyxExtended", "-L", "upstream-base",
+                     "-L", "Kryzern/Nyx", str(ours_partial), str(base_partial), str(theirs_partial)],
+                    cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True,
+                )
             if partial.returncode != 0:
                 print(f"git merge-file --ours failed for {path}: {partial.stderr}", file=sys.stderr)
                 return 2
