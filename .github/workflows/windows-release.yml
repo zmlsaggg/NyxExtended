@@ -73,6 +73,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "API brain context tests failed" }
           & $python -m unittest discover -s tests -p "test_no_api_browser_mode.py"
           if ($LASTEXITCODE -ne 0) { throw "No API browser mode tests failed" }
+          $regressionTests = @(
+            "test_model_policy.py",
+            "test_date_field.py",
+            "test_fast_wait.py",
+            "test_long_fixes.py",
+            "test_page_text.py",
+            "test_row_names.py",
+            "test_v2_agent.py",
+            "test_nyx1_switches.py"
+          )
+          foreach ($pattern in $regressionTests) {
+            & $python -m unittest discover -s tests -p $pattern
+            if ($LASTEXITCODE -ne 0) { throw "Regression tests failed: $pattern" }
+          }
           & $python -m unittest discover -s tests -p "test_v2_stream.py" -k VoiceSessionTimeoutTests
           if ($LASTEXITCODE -ne 0) { throw "Voice session timeout tests failed" }
           & $python -m unittest discover -s tests -p "test_v2_stream.py" -k RepeatSignatureTests
