@@ -3,7 +3,8 @@
 
 Only Python runtime modules under nyx/, their non-Forge tests, and requirements.txt
 are eligible. Every file is merged against the last successfully synced upstream
-revision. Conflicting files are left untouched and retried on the next scheduled run.
+revision. Overlapping hunks keep the fork's version while independent upstream
+hunks are still applied. True add/add collisions are left for manual resolution.
 """
 from __future__ import annotations
 
@@ -88,6 +89,7 @@ def main() -> int:
     candidates = sorted(p for p in changed_paths if allowed(p))
     updated: list[str] = []
     conflicts: list[str] = []
+    hard_conflicts: list[str] = []
     skipped: list[str] = []
 
     for path in candidates:
@@ -112,6 +114,7 @@ def main() -> int:
             if ours == theirs:
                 continue
             conflicts.append(path)
+            hard_conflicts.append(path)
             continue
         if ours == theirs or theirs == base:
             continue
@@ -137,14 +140,27 @@ def main() -> int:
                 ours_path.write_text(result.stdout, encoding="utf-8", newline="")
                 updated.append(path)
         elif result.returncode == 1:
+            # Keep overlapping local hunks, but still apply every independent upstream hunk.
+            # --ours resolves only the conflicting sections; the rest of the 3-way merge remains.
             conflicts.append(path)
+            partial = subprocess.run(
+                ["git", "merge-file", "-p", "--ours", "-L", "NyxExtended", "-L", "upstream-base",
+                 "-L", "Kryzern/Nyx", str(ours_file), str(base_file), str(theirs_file)],
+                cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True,
+            )
+            if partial.returncode != 0:
+                print(f"git merge-file --ours failed for {path}: {partial.stderr}", file=sys.stderr)
+                return 2
+            if partial.stdout != ours:
+                ours_path.write_text(partial.stdout, encoding="utf-8", newline="")
+                updated.append(path)
         else:
             print(f"git merge-file failed for {path}: {result.stderr}", file=sys.stderr)
             return 2
 
-    # Advance the baseline only when every eligible upstream change was merged.
-    # Otherwise the next daily run retries the unresolved files from the same base.
-    if not conflicts:
+    # Baseline advances after all merge-file conflicts have been locally resolved with --ours.
+    # A true add/add collision has no common base and is left for manual resolution/retry.
+    if not hard_conflicts:
         META.parent.mkdir(parents=True, exist_ok=True)
         META.write_text(json.dumps({"upstream_sha": upstream_ref}, indent=2) + "\n",
                         encoding="utf-8", newline="")
