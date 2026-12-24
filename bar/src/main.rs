@@ -145,6 +145,8 @@ struct Shared {
     transcript: String,        // what it is saying: shown in the main reply panel
     transcript_at: Instant,
     card: bool,                // caption is the final answer: show it as the answer card
+    question: String,
+    choices: Vec<String>,
     pending_text: Vec<String>,
     proc: Option<Child>,
     warm: Option<(isize, Child)>,
@@ -208,6 +210,7 @@ struct App {
     // /settings: device lists, current picks, and clickable rows (rect, 0=mic 1=speaker, name).
     settings: Option<(Vec<String>, Vec<String>, String, String, String, String)>,
     settings_rows: Vec<(Rect, u8, String)>,   // (row rect, kind, "" = next / "<" = previous)
+    choice_rects: Vec<(Rect, String)>,
     settings_scroll: usize,
     editing_key: Option<usize>,
     key_saved: [bool; 5],
@@ -578,6 +581,8 @@ impl App {
         let mut sh = self.shared.lock().unwrap();
         sh.voice_on = false;
         sh.pending_text.clear();
+        sh.question.clear();
+        sh.choices.clear();
         if let Some(ref mut ch) = sh.proc {
             if let Some(ref mut stdin) = ch.stdin {
                 let _ = stdin.write_all(b"stop\n");
@@ -1186,6 +1191,33 @@ impl App {
                         }
                     } else if let Some(rest) = line.strip_prefix("@@status ") {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
+                            let state_name = v.get("state").and_then(|x| x.as_str()).unwrap_or("");
+                            if state_name == "question" {
+                                let q = v.get("question").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                                let choices: Vec<String> = v.get("choices").and_then(|x| x.as_array())
+                                    .into_iter().flatten()
+                                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                                    .take(4).collect();
+                                let mut sh = shared.lock().unwrap();
+                                if q.chars().count() >= 2 && choices.len() >= 2 {
+                                    sh.question = q.chars().take(240).collect();
+                                    sh.choices = choices.into_iter().map(|s| s.chars().take(48).collect()).collect();
+                                } else {
+                                    sh.question.clear();
+                                    sh.choices.clear();
+                                }
+                                sh.caption.clear();
+                                sh.card = false;
+                                sh.caption_at = Instant::now();
+                                drop(sh);
+                                post();
+                                continue;
+                            }
+                            {
+                                let mut sh = shared.lock().unwrap();
+                                sh.question.clear();
+                                sh.choices.clear();
+                            }
                             if let Some(cap) = v.get("caption").and_then(|x| x.as_str()) {
                                 let st = v.get("state").and_then(|x| x.as_str()).unwrap_or("");
                                 if !cap.is_empty() && !cap.starts_with('“') {
@@ -1215,6 +1247,8 @@ impl App {
                         let mut sh = shared.lock().unwrap();
                         sh.caption = String::new();
                         sh.card = false;
+                        sh.question.clear();
+                        sh.choices.clear();
                         sh.transcript = String::new();
                         drop(sh);
                         post();
@@ -1224,6 +1258,8 @@ impl App {
                         let mut sh = shared.lock().unwrap();
                         sh.caption = String::new();
                         sh.card = false;
+                        sh.question.clear();
+                        sh.choices.clear();
                         sh.activity = String::new();
                         sh.transcript.clear();
                         sh.transcript_at = Instant::now();
@@ -1263,6 +1299,8 @@ impl App {
                     let _ = ch.wait();
                 }
                 sh.voice_on = false;
+                sh.question.clear();
+                sh.choices.clear();
                 sh.transcript.clear();
                 sh.transcript_at = Instant::now();
                 if sh.state != HudState::Stopped {
@@ -1332,10 +1370,10 @@ impl App {
             self.last_back = Instant::now();
         }
 
-        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card) = {
+        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card, question, choices) = {
             let sh = self.shared.lock().unwrap();
             (sh.state, sh.voice_on, sh.caption.clone(), sh.caption_at, sh.activity.clone(),
-             sh.transcript.clone(), sh.transcript_at, sh.card)
+             sh.transcript.clone(), sh.transcript_at, sh.card, sh.question.clone(), sh.choices.clone())
         };
         let act_word = action_word(&activity);
 
@@ -1402,11 +1440,29 @@ impl App {
         } else {
             None
         };
-        let pill_h = match &input_layout {
-            Some((_, _, h)) if *h > 24.0 => (h + 24.0).clamp(PILL_MIN_H, 118.0),
-            _ => PILL_MIN_H,
+        let pill_h = if question.is_empty() {
+            match &input_layout {
+                Some((_, _, h)) if *h > 24.0 => (h + 24.0).clamp(PILL_MIN_H, 118.0),
+                _ => PILL_MIN_H,
+            }
+        } else {
+            106.0
         };
         self.pill_rect = Rect::new(pill_x, PILL_Y, PILL_W, pill_h);
+        self.choice_rects.clear();
+        if !question.is_empty() && choices.len() >= 2 {
+            let left = pill_x + 12.0;
+            let gap = 7.0;
+            let total_w = PILL_W - 24.0;
+            let bw = (total_w - gap * (choices.len().saturating_sub(1) as f32))
+                / choices.len() as f32;
+            for (i, label) in choices.iter().take(4).enumerate() {
+                self.choice_rects.push((
+                    Rect::new(left + i as f32 * (bw + gap), PILL_Y + 70.0, bw, 27.0),
+                    label.clone(),
+                ));
+            }
+        }
         self.orb_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 8.0, ORB_CY - self.orb_radius - 8.0, (self.orb_radius + 8.0) * 2.0, (self.orb_radius + 8.0) * 2.0);
         self.skin_prev_rect = Rect::new(w_dip * 0.5 - self.orb_radius - 20.0, ORB_CY - 7.0, 14.0, 14.0);
         self.skin_next_rect = Rect::new(w_dip * 0.5 + self.orb_radius + 6.0, ORB_CY - 7.0, 14.0, 14.0);
@@ -1662,7 +1718,24 @@ impl App {
         let stop_rect = self.stop_rect;
         let cap_rect = self.cap_rect;
 
+        let choice_rects = self.choice_rects.clone();
         let _ = self.gfx.frame(params, self.dpi, |g| {
+
+            if !question.is_empty() {
+                g.draw_text("NEEDS YOUR INPUT", &g.fonts.status,
+                    Rect::new(text_left, PILL_Y + 4.0, PILL_W - 190.0, 18.0),
+                    Color::rgba(0.69, 0.80, 1.0, 0.92));
+                g.draw_text(&question, &g.fonts.caption,
+                    Rect::new(text_left, PILL_Y + 25.0, PILL_W - 190.0, 34.0),
+                    Color::rgba(0.96, 0.97, 1.0, 0.98));
+                for (rect, label) in &choice_rects {
+                    g.fill_round(*rect, 13.0, Color::rgba(0.69, 0.80, 1.0, 0.18));
+                    g.stroke_round(*rect, 13.0, 1.0, Color::rgba(0.69, 0.80, 1.0, 0.44));
+                    let short_label: String = label.chars().take(12).collect();
+                    g.draw_text(&short_label, &g.fonts.caption, *rect,
+                        Color::rgba(0.96, 0.97, 1.0, 1.0));
+                }
+            }
 
             // Top bar text / input
             if (state == HudState::Idle && !voice_on) || (voice_on && editing) {
@@ -1987,7 +2060,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else if !app.locked && app.orb_rect.contains(x, y) {
                 IDC_SIZEALL
             } else if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.settings_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) {
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.settings_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) || app.choice_rects.iter().any(|r| r.0.contains(x, y)) {
                 IDC_HAND
             } else if app.input_rect.contains(x, y) {
                 IDC_IBEAM
@@ -2045,7 +2118,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
             let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
-            if app.lock_rect.contains(x, y) {
+            if let Some((_, choice)) = app.choice_rects.iter()
+                .find(|r| r.0.contains(x, y)).cloned()
+            {
+                let payload = serde_json::to_string(&choice).unwrap_or_default();
+                let mut sh = app.shared.lock().unwrap();
+                let sent = sh.proc.as_mut()
+                    .and_then(|child| child.stdin.as_mut())
+                    .map(|stdin| writeln!(stdin, "choice:{payload}").and_then(|_| stdin.flush()).is_ok())
+                    .unwrap_or(false);
+                if sent {
+                    sh.question.clear();
+                    sh.choices.clear();
+                }
+            } else if app.lock_rect.contains(x, y) {
                 app.locked = !app.locked;
                 app.persist_widget_settings();
             } else if app.settings_rect.contains(x, y) {
@@ -2365,6 +2451,7 @@ fn main() -> windows::core::Result<()> {
                 .and_then(|v| v.get("orb_skin").and_then(|x| x.as_str()).map(str::to_string))
                 .filter(|s| ORB_SKINS.contains(&s.as_str())).unwrap_or_else(|| "Nyx".to_string()),
             settings_rows: Vec::new(),
+            choice_rects: Vec::new(),
             devices: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             target: initial_target,
             cap_h: 0.0,
@@ -2410,6 +2497,8 @@ fn main() -> windows::core::Result<()> {
                 transcript: String::new(),
                 transcript_at: Instant::now(),
                 card: false,
+                question: String::new(),
+                choices: Vec::new(),
                 pending_text: Vec::new(),
                 proc: None,
                 warm: None,

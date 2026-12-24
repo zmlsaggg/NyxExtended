@@ -82,6 +82,7 @@ jobs:
           & $python -m unittest discover -s tests -p "test_no_api_browser_mode.py"
           if ($LASTEXITCODE -ne 0) { throw "No API browser mode tests failed" }
           $regressionTests = @(
+            "test_community_logic.py",
             "test_model_policy.py",
             "test_date_field.py",
             "test_fast_wait.py",
