@@ -805,9 +805,15 @@ impl App {
         let username = std::env::var("USERNAME").unwrap_or_else(|_| "friend".to_string());
         let username: String = username.trim().chars().take(24).collect();
         let greeting_name = if username.is_empty() { "friend" } else { username.as_str() };
-        match self.idle_hint_index % 3 {
+        const FUN_FACTS: [&str; 3] = [
+            "Tiny fact: an octopus has three hearts.",
+            "Tiny fact: a day on Venus is longer than its year.",
+            "Tiny fact: bananas are berries; strawberries are not.",
+        ];
+        match self.idle_hint_index % 4 {
             1 => format!("Time now: {:02}:{:02} · {}", local.wHour, local.wMinute, day),
             2 => format!("Have a nice day, {}!", greeting_name),
+            3 => FUN_FACTS[((self.idle_hint_index / 4) as usize) % FUN_FACTS.len()].to_string(),
             _ => self.skin_prompt_text(),
         }
     }
