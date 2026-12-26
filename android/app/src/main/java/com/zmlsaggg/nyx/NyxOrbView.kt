@@ -5,6 +5,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -20,6 +22,15 @@ class NyxOrbView(context: Context) : GLSurfaceView(context) {
 
     private val orbRenderer = OrbRenderer()
     @Volatile private var currentSkin = 0
+    private val frameHandler = Handler(Looper.getMainLooper())
+    private val frameTicker = object : Runnable {
+        override fun run() {
+            if (isAttachedToWindow) {
+                requestRender()
+                frameHandler.postDelayed(this, 33L)
+            }
+        }
+    }
 
     init {
         setEGLContextClientVersion(2)
@@ -27,18 +38,32 @@ class NyxOrbView(context: Context) : GLSurfaceView(context) {
         holder.setFormat(PixelFormat.TRANSLUCENT)
         setBackgroundColor(Color.TRANSPARENT)
         setRenderer(orbRenderer)
-        renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        preserveEGLContextOnPause = true
+        renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         contentDescription = "Nyx orb: " + SKIN_NAMES[0]
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        frameHandler.removeCallbacks(frameTicker)
+        frameHandler.post(frameTicker)
+    }
+
+    override fun onDetachedFromWindow() {
+        frameHandler.removeCallbacks(frameTicker)
+        super.onDetachedFromWindow()
     }
 
     fun setMode(value: Mode) {
         orbRenderer.mode = value.ordinal
+        requestRender()
     }
 
     fun setSkin(index: Int) {
         currentSkin = ((index % SKIN_NAMES.size) + SKIN_NAMES.size) % SKIN_NAMES.size
         orbRenderer.skin = currentSkin
         contentDescription = "Nyx orb: " + SKIN_NAMES[currentSkin]
+        requestRender()
     }
 
     fun getSkin(): Int = currentSkin
