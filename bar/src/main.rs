@@ -1037,6 +1037,11 @@ impl App {
     fn save_skin(&mut self, next: &str) {
         if !ORB_SKINS.contains(&next) { return; }
         self.orb_skin = next.to_string();
+        if self.idle_hint_to.starts_with("Ask ") {
+            self.idle_hint_from = self.idle_hint_to.clone();
+            self.idle_hint_to = self.skin_prompt_text();
+            self.idle_hint_started = Instant::now();
+        }
         let path = self.settings_path();
         let mut v: serde_json::Value = std::fs::read_to_string(&path).ok()
             .and_then(|t| serde_json::from_str(&t).ok())
