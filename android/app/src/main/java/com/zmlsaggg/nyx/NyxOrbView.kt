@@ -26,7 +26,9 @@ class NyxOrbView(context: Context) : GLSurfaceView(context) {
     private val frameTicker = object : Runnable {
         override fun run() {
             if (isAttachedToWindow) {
-                requestRender()
+                if (visibility == View.VISIBLE && windowVisibility == View.VISIBLE) {
+                    requestRender()
+                }
                 frameHandler.postDelayed(this, 33L)
             }
         }
