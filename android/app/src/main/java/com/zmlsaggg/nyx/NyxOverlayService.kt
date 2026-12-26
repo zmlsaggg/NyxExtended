@@ -69,6 +69,7 @@ class NyxOverlayService : Service() {
     private val cancelled = AtomicBoolean(false)
     private var active = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var speechFinishing = false
     private var skinIndex = 0
 
     private var dragRawX = 0f
@@ -101,6 +102,7 @@ class NyxOverlayService : Service() {
         cancelled.set(true)
         try { speechRecognizer?.cancel(); speechRecognizer?.destroy() } catch (_: Exception) { }
         speechRecognizer = null
+        speechFinishing = false
         if (::root.isInitialized) {
             try { windowManager.removeView(root) } catch (_: Exception) { }
         }
@@ -234,7 +236,7 @@ class NyxOverlayService : Service() {
 
         micButton = hudIcon("♩", 21f).apply {
             contentDescription = "Speak to Nyx"
-            setOnClickListener { startSpeechInput() }
+            setOnClickListener { toggleSpeechInput() }
         }
         promptPill.addView(micButton, LinearLayout.LayoutParams(dp(42), dp(44)))
         sendButton = hudIcon("↑", 23f, accent = true).apply {
@@ -366,9 +368,8 @@ class NyxOverlayService : Service() {
                         .putInt("hud_y", windowParams.y)
                         .apply()
                 } else if (revealReplyOnTap) {
-                    // A short tap on the sphere reveals the last answer; dragging either handle moves the entire HUD.
-                    if (replyCard.visibility == View.VISIBLE) replyCard.visibility = View.GONE
-                    else if (replyText.text.isNotBlank()) replyCard.visibility = View.VISIBLE
+                    // A short orb tap toggles voice dictation; dragging still moves the complete HUD.
+                    toggleSpeechInput()
                 }
                 dragged = false
                 return true
@@ -655,8 +656,29 @@ class NyxOverlayService : Service() {
         }, 1500)
     }
 
-    private fun startSpeechInput() {
+    private fun toggleSpeechInput() {
         if (active) return
+        val current = speechRecognizer
+        if (current != null) {
+            if (speechFinishing) return
+            speechFinishing = true
+            updateControls()
+            setStatus("Recognizing…")
+            try {
+                current.stopListening()
+            } catch (_: Exception) {
+                releaseSpeechRecognizer()
+                setStatus("Не удалось завершить диктовку")
+                orb.setMode(NyxOrbView.Mode.IDLE)
+            }
+            return
+        }
+        startSpeechInput()
+    }
+
+    private fun startSpeechInput() {
+        if (active || speechRecognizer != null) return
+        speechFinishing = false
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             setStatus("Разреши микрофон в приложении Nyx")
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -671,13 +693,19 @@ class NyxOverlayService : Service() {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
+                        speechFinishing = false
                         orb.setMode(NyxOrbView.Mode.VOICE)
+                        updateControls()
                         setStatus("Listening…")
                     }
                     override fun onBeginningOfSpeech() { setStatus("Listening…") }
                     override fun onRmsChanged(rmsdB: Float) = Unit
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
-                    override fun onEndOfSpeech() { setStatus("Recognizing…") }
+                    override fun onEndOfSpeech() {
+                        speechFinishing = true
+                        updateControls()
+                        setStatus("Recognizing…")
+                    }
                     override fun onError(error: Int) {
                         orb.setMode(NyxOrbView.Mode.IDLE)
                         releaseSpeechRecognizer()
@@ -712,16 +740,20 @@ class NyxOverlayService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи команду для Nyx")
             }
             speechRecognizer?.startListening(intent)
+            updateControls()
         } catch (error: Exception) {
             orb.setMode(NyxOrbView.Mode.IDLE)
+            releaseSpeechRecognizer()
             setStatus("Микрофон недоступен: ${error.message ?: "ошибка"}")
         }
     }
 
     private fun releaseSpeechRecognizer() {
-        val recognizer = speechRecognizer ?: return
+        val recognizer = speechRecognizer
         speechRecognizer = null
-        ui.post {
+        speechFinishing = false
+        updateControls()
+        if (recognizer != null) ui.post {
             try { recognizer.cancel() } catch (_: Exception) { }
             try { recognizer.destroy() } catch (_: Exception) { }
         }
@@ -730,6 +762,17 @@ class NyxOverlayService : Service() {
     private fun updateControls() {
         sendButton.text = if (active) "■" else "↑"
         sendButton.contentDescription = if (active) "Stop Nyx" else "Send command"
+        val dictating = speechRecognizer != null
+        micButton.text = when {
+            !dictating -> "♩"
+            speechFinishing -> "…"
+            else -> "■"
+        }
+        micButton.contentDescription = when {
+            !dictating -> "Start voice input"
+            speechFinishing -> "Finishing voice input"
+            else -> "Finish voice input"
+        }
         micButton.isEnabled = !active
         micButton.alpha = if (active) 0.35f else 1f
     }

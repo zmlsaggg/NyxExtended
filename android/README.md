@@ -6,7 +6,8 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 
 - OpenGL ES orb renderer ported from the desktop shader: refractive glass rim, chromatic dispersion, moving plasma, 180 morphing particles and animated state forms.
 - Seven named animated identities: Nyx, Alice, Cortana, Siri, Alexa, Google Assistant and Bixby. The selected name appears when cycling with the orb arrows. Alice and Siri now use separate, layered animated light designs; Cortana and Google Assistant retain their existing visuals.
-- Compact one-line `Ask Nyx…` input immediately below the orb.
+- Compact one-line prompt immediately below the orb.
+- Tap the orb or the microphone button to start dictation; tap again to finish and submit the recognized phrase.
 - A dedicated top grip and the orb itself both drag the complete HUD; its last position is saved across restarts.
 - Microphone dictation and send/stop control in the same prompt pill.
 - Working/voice/done/error orb states.
@@ -27,12 +28,12 @@ Nyx Android is a **native Android companion** to the Windows client. Its floatin
 
 ## Install / setup
 
-1. Open the [Nyx Android v0.1.0 Preview release](https://github.com/zmlsaggg/NyxExtended/releases/tag/android-v0.1.0-preview) and download `Nyx-Android-v0.1.0-preview.apk` from its Assets section.
+1. Open the [latest NyxExtended release](https://github.com/zmlsaggg/NyxExtended/releases/latest) and download the `Nyx-Android-...apk` asset.
 2. Install the APK. Android may ask you to allow installation from the browser or file manager that opened it.
 3. Open Nyx and choose a provider. You may leave the API key blank and add it later. The first request that needs AI will explain that the key is missing and offer a direct button to provider settings. Saved keys are encrypted with Android Keystore.
 4. **Optional:** enable **Nyx — управление Android** in Android Accessibility settings only when you want Nyx to inspect the screen and operate controls. Without this permission, normal AI chat still works; device-action requests will explain how to enable it.
 5. Tap **Allow display over other apps** and grant the overlay permission. Grant microphone permission to use dictation.
-6. Start the floating Nyx HUD. The orb and prompt pill remain visible together. Try:
+6. Start the floating Nyx HUD. Tap the orb to start dictation and tap it again to finish; the microphone button behaves the same way. The orb and prompt pill remain visible together. Try:
    - `Открой YouTube`
    - `Открой настройки Wi-Fi`
    - `Открой быстрые настройки`
