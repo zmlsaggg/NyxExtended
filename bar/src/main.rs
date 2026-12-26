@@ -1814,6 +1814,13 @@ impl App {
         let cap_rect = self.cap_rect;
 
         let choice_rects = self.choice_rects.clone();
+        // Update the typewriter state before borrowing self.gfx for the draw closure.
+        let idle_hint = if input_layout.is_none() && state == HudState::Idle && !voice_on
+            && !editing && editing_key_now.is_none() {
+            Some(self.idle_hint_text())
+        } else {
+            None
+        };
         let _ = self.gfx.frame(params, self.dpi, |g| {
 
             if !question.is_empty() {
@@ -1868,7 +1875,7 @@ impl App {
                     } else if editing {
                         "Type a task and press Enter…"
                     } else {
-                        hint_owned = self.idle_hint_text();
+                        hint_owned = idle_hint.as_deref().unwrap_or("Ask Nyx…").to_string();
                         hint_owned.as_str()
                     };
                     g.draw_text(
