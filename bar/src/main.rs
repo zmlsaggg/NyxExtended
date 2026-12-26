@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE};
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateEllipticRgn, CreateRectRgn, DeleteObject, SetWindowRgn,
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -23,6 +23,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -248,6 +249,11 @@ struct App {
     wake_word: bool,
     is_multi_child: bool,
     orb_pulse_at: Option<Instant>,
+    idle_hint_from: String,
+    idle_hint_to: String,
+    idle_hint_started: Instant,
+    idle_hint_due: Instant,
+    idle_hint_index: u32,
     custom_pos: bool,
     drag_mode: u8, // 0 none, 1 move widget, 2 resize orb
     drag_start: (i32, i32),
@@ -512,6 +518,7 @@ impl App {
                 _ => "1.0",
             })
             .env("SLIP_ALLOW_USER_CLICKS", if self.allow_user_clicks { "1" } else { "0" })
+            .env("SLIP_CURSOR_PERSISTENT", if self.allow_user_clicks { "1" } else { "0" })
             .env("SLIP_WAKE_WORD", if voice && self.wake_word { "1" } else { "0" })
             .env("NYX_MULTITASK", if self.multi_window && !self.is_multi_child { "1" } else { "0" })
             .stdin(Stdio::piped())
@@ -775,6 +782,67 @@ impl App {
         }
         self.input.clear();
         self.spawn_run(String::new(), self.target, true);
+    }
+
+    fn skin_prompt_text(&self) -> String {
+        let ask = match self.orb_skin.as_str() {
+            "Alice" => "Ask Alice",
+            "Cortana" => "Ask Cortana",
+            "Siri" => "Ask Siri",
+            "Alexa" => "Ask Alexa",
+            "Google Assistant" => "Ask Google",
+            "Bixby" => "Ask Bixby",
+            _ => "Ask Nyx",
+        };
+        format!("{}…  ({})", ask,
+            if hotkey_f8() { "F8 · settings" } else { "Ctrl+Space · settings" })
+    }
+
+    fn next_idle_hint_text(&self) -> String {
+        let local = unsafe { GetLocalTime() };
+        let days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        let day = days.get(local.wDayOfWeek as usize).copied().unwrap_or("Today");
+        let username = std::env::var("USERNAME").unwrap_or_else(|_| "friend".to_string());
+        let username: String = username.trim().chars().take(24).collect();
+        match self.idle_hint_index % 3 {
+            1 => format!("Time now: {:02}:{:02} · {}", local.wHour, local.wMinute, day),
+            2 => format!("Have a nice day, {}!", if username.is_empty() { "friend" } else { &username }),
+            _ => self.skin_prompt_text(),
+        }
+    }
+
+    fn idle_hint_text(&mut self) -> String {
+        let now = Instant::now();
+        if self.idle_hint_to.is_empty() {
+            self.idle_hint_to = self.skin_prompt_text();
+            self.idle_hint_from = self.idle_hint_to.clone();
+            self.idle_hint_started = now;
+            let jitter = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().subsec_nanos();
+            self.idle_hint_due = now + Duration::from_secs(300 + (jitter % 301) as u64);
+        } else if now >= self.idle_hint_due {
+            self.idle_hint_from = self.idle_hint_to.clone();
+            self.idle_hint_index = self.idle_hint_index.wrapping_add(1);
+            self.idle_hint_to = self.next_idle_hint_text();
+            self.idle_hint_started = now;
+            let jitter = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().subsec_nanos();
+            self.idle_hint_due = now + Duration::from_secs(300 + (jitter % 301) as u64);
+        }
+
+        // Erase the previous hint quickly, then type the replacement one character at a time.
+        let from: Vec<char> = self.idle_hint_from.chars().collect();
+        let to: Vec<char> = self.idle_hint_to.chars().collect();
+        let elapsed_ms = now.saturating_duration_since(self.idle_hint_started).as_millis();
+        let erase_ms = from.len() as u128 * 16;
+        if elapsed_ms < erase_ms {
+            let removed = (elapsed_ms / 16) as usize;
+            return from[..from.len().saturating_sub(removed)].iter().collect();
+        }
+        let typed = ((elapsed_ms - erase_ms) / 25).min(to.len() as u128) as usize;
+        to[..typed].iter().collect()
     }
 
     /// The glass refracts the desktop behind it, never itself: hide from capture for the grab.
@@ -1530,7 +1598,7 @@ impl App {
                 (7u8, "Panel background", self.bg_style.clone(), false),
                 (8u8, "Repeat after success", if self.repeat_enabled { "On" } else { "Off" }.into(), false),
                 (9u8, "Multi-task windows", if self.multi_window { "On" } else { "Off" }.into(), false),
-                (10u8, "Allow manual mouse", if self.allow_user_clicks { "On" } else { "Off" }.into(), false),
+                (10u8, "Autonomy", if self.allow_user_clicks { "On" } else { "Off" }.into(), false),
                 (11u8, "Wake name mode", if self.wake_word { "On" } else { "Off" }.into(), false),
                 (12u8, "No API mode", self.no_api_mode.clone(), false),
                 (13u8, "Playground", self.no_api_site.clone(), false),
@@ -1793,17 +1861,7 @@ impl App {
                     } else if editing {
                         "Type a task and press Enter…"
                     } else {
-                        let ask = match self.orb_skin.as_str() {
-                            "Alice" => "Ask Alice",
-                            "Cortana" => "Ask Cortana",
-                            "Siri" => "Ask Siri",
-                            "Alexa" => "Ask Alexa",
-                            "Google Assistant" => "Ask Google",
-                            "Bixby" => "Ask Bixby",
-                            _ => "Ask Nyx",
-                        };
-                        hint_owned = format!("{}…  ({})", ask,
-                            if hotkey_f8() { "F8 · settings" } else { "Ctrl+Space · settings" });
+                        hint_owned = self.idle_hint_text();
                         hint_owned.as_str()
                     };
                     g.draw_text(
@@ -1845,7 +1903,7 @@ impl App {
                 let cx = r.x + r.w * 0.5;
                 let cy = r.y + r.h * 0.5;
                 g.fill_ellipse(cx, cy, 6.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.025));
-                g.draw_text(glyph, &g.fonts.status, r, Color::rgba(0.82, 0.86, 0.96, 0.48));
+                g.draw_text(glyph, &g.fonts.icon, r, Color::rgba(0.82, 0.86, 0.96, 0.48));
             }
             // Current skin name makes the carousel discoverable.
             g.draw_text(&self.orb_skin, &g.fonts.small,
@@ -2121,7 +2179,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 && (pt.y - app.drag_start.1).abs() < 7;
             app.drag_mode = 0;
             let _ = ReleaseCapture();
-            if click { app.orb_pulse_at = Some(Instant::now()); }
+            if click {
+                app.orb_pulse_at = Some(Instant::now());
+                app.toggle_voice();
+            }
             app.persist_widget_settings();
             app.render();
             LRESULT(0)
@@ -2170,6 +2231,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let _ = SetCapture(hwnd);
             } else if app.orb_rect.contains(x, y) && app.locked {
                 app.orb_pulse_at = Some(Instant::now());
+                app.toggle_voice();
             } else if app.orb_rect.contains(x, y) && !app.locked {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
@@ -2406,6 +2468,15 @@ fn main() -> windows::core::Result<()> {
             Some(hinst.into()),
             None,
         )?;
+        // Hide the non-client frame while keeping WS_THICKFRAME for the custom resize hit areas.
+        // Windows 11 otherwise paints a bright border around this transparent, captionless HUD.
+        let no_dwm_border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &no_dwm_border as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
 
         // NYX_BAR_SCALE: size the bar for another screen (filming on a 4K display at 100%).
         base_dpi = (GetDpiForWindow(hwnd) as f32).max(96.0)
@@ -2509,6 +2580,11 @@ fn main() -> windows::core::Result<()> {
             wake_word,
             is_multi_child,
             orb_pulse_at: None,
+            idle_hint_from: String::new(),
+            idle_hint_to: String::new(),
+            idle_hint_started: Instant::now(),
+            idle_hint_due: Instant::now(),
+            idle_hint_index: 0,
             custom_pos: custom_pos || is_multi_child,
             drag_mode: 0,
             drag_start: (0, 0),

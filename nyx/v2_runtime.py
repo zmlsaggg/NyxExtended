@@ -103,7 +103,9 @@ class DisplayDesk:
         self._send = send
         self._grab = grab
         self.virtual_pointer = bool(virtual_pointer)
-        self.cursor_linger = 8.0          # keep the black cursor visible across the model wait
+        # Autonomy keeps the rendered agent cursor visible between actions; physical mouse input
+        # is already excluded from take-over by SLIP_ALLOW_USER_CLICKS in os_events.py.
+        self.cursor_linger = 86_400.0 if os.environ.get("SLIP_CURSOR_PERSISTENT", "0") == "1" else 8.0
         self._pointer = pointer
         self._ink_draw = ink_draw
         self.interrupted: Callable[[], bool] | None = None
