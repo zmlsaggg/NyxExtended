@@ -804,9 +804,10 @@ impl App {
         let day = days.get(local.wDayOfWeek as usize).copied().unwrap_or("Today");
         let username = std::env::var("USERNAME").unwrap_or_else(|_| "friend".to_string());
         let username: String = username.trim().chars().take(24).collect();
+        let greeting_name = if username.is_empty() { "friend" } else { username.as_str() };
         match self.idle_hint_index % 3 {
             1 => format!("Time now: {:02}:{:02} · {}", local.wHour, local.wMinute, day),
-            2 => format!("Have a nice day, {}!", if username.is_empty() { "friend" } else { &username }),
+            2 => format!("Have a nice day, {}!", greeting_name),
             _ => self.skin_prompt_text(),
         }
     }
@@ -815,8 +816,9 @@ impl App {
         let now = Instant::now();
         if self.idle_hint_to.is_empty() {
             self.idle_hint_to = self.skin_prompt_text();
-            self.idle_hint_from = self.idle_hint_to.clone();
-            self.idle_hint_started = now;
+            self.idle_hint_from = String::new();
+            // The first hint should be visible immediately; only subsequent rotations animate erasing.
+            self.idle_hint_started = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
             let jitter = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().subsec_nanos();
