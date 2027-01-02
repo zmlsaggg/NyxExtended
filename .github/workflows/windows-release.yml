@@ -73,6 +73,8 @@ jobs:
           $python = Resolve-Path ".\installer\build\Nyx\python\python.exe"
           & $python -m py_compile scripts/sync_upstream_functions.py
           if ($LASTEXITCODE -ne 0) { throw "Upstream sync script syntax check failed" }
+          & $python -m py_compile nyx/mcp_lazy.py nyx/live_handoff.py nyx/midi_mcp.py
+          if ($LASTEXITCODE -ne 0) { throw "MCP/Live-handoff/MIDI module syntax check failed" }
           & $python -m unittest discover -s tests -p "test_voice.py"
           if ($LASTEXITCODE -ne 0) { throw "Voice tests failed" }
           & $python -m unittest discover -s tests -p "test_realtime_provider.py"
@@ -92,7 +94,10 @@ jobs:
             "test_v2_agent.py",
             "test_nyx1_brain.py",
             "test_nyx1_eye.py",
-            "test_nyx1_switches.py"
+            "test_nyx1_switches.py",
+            "test_mcp_lazy.py",
+            "test_live_handoff.py",
+            "test_midi_mcp.py"
           )
           foreach ($pattern in $regressionTests) {
             & $python -m unittest discover -s tests -p $pattern
