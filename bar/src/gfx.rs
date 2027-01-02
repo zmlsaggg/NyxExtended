@@ -520,6 +520,9 @@ impl Gfx {
             self.ctx.Unmap(&self.cb, 0);
 
             self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            // Fully transparent clear: the swap chain is DXGI_ALPHA_MODE_PREMULTIPLIED
+            // presented through DirectComposition, so alpha 0 everywhere the shader and
+            // D2D drew nothing — no rectangular backing behind the orb or the panel.
             self.ctx.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 0.0]);
             let vp = D3D11_VIEWPORT {
                 TopLeftX: 0.0,

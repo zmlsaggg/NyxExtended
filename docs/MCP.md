@@ -89,3 +89,34 @@ python nyx/slip_connect.py remove <client>
 ```
 
 Clients registered this way default to `SLIP_MCP_CONFIRM=block`. Only the person running the server can change that, through the server's environment.
+
+## Nyx as an MCP client: lazy plugins
+
+Nyx can also *use* external MCP servers. The catalog is `nyx/mcp_registry.json` (Blender, Meshy, Rodin, ComfyUI, FFmpeg, Desktop Commander, Playwright, YouTube Transcript, Memory, Context7, GitHub). Nothing is installed or started at startup:
+
+- each plugin's status (`not_installed` → `installed_disabled` → `active`) lives in `%LOCALAPPDATA%/Nyx/mcp_config.json` (`NYX_MCP_CONFIG` overrides);
+- only `active` servers are launched, and only their tools (`mcp_<plugin>_<tool>`) are declared to the model — inactive plugins cost no context;
+- install/enable/disable by voice or text: the model calls `manage_mcp_plugin(plugin_id, action)` ("connect Blender", "download the FFmpeg plugin"); downloads run in the background, and tools enabled mid-session are callable right away via `action="call"`;
+- powerful plugins (Desktop Commander, Playwright) require the operator's approval through Nyx's normal Safety barrier before install, enable or any tool call — the model cannot self-approve;
+- in the bar, open `/settings` and scroll to the MCP rows: click downloads, click again enables, click again disables.
+
+Manage them from a terminal too:
+
+```
+python nyx/mcp_lazy.py list
+python nyx/mcp_lazy.py --status-json
+python nyx/mcp_lazy.py enable ffmpeg            # --yes = operator confirmed (dangerous plugins)
+```
+
+## Music & MIDI plugins
+
+Two music entries in the catalog (`mcp_registry.json`, category "Music & MIDI"):
+
+- **`nyx-midi` — Nyx MIDI Lab (bundled, no downloads).** A local MCP server shipped in `nyx/midi_mcp.py` (stdlib only): `midi_generate` composes chord pad, melody, bass and drums from a prompt/style/key/mood/progression and writes a `.mid` under `results/music/`; `midi_chords` writes pad+bass progressions; `midi_inspect` reads any `.mid` back; `audio_to_midi` transcribes mp3/wav (a sung/hummed melody works) with Spotify's Basic Pitch when installed (`uvx --from basic-pitch basic-pitch` once). Generation is deterministic per prompt+seed, so "the same dreamy lofi loop, 16 bars" reproduces.
+- **`fl-studio` — FL Studio over MCP.** Deep control of FL Studio 2025/2026 (notes/slides into the Piano Roll, playlist and mixer patterns) via rosasynthesiz/flstudio-mcp. Needs FL Studio running with a virtual MIDI port (loopMIDI on Windows) and its Piano Roll helper script; FL's API cannot load new VSTs, so hang the instrument channel yourself first. It also works straight from Gemini CLI: `gemini mcp add fl-studio -- uvx --from git+https://github.com/rosasynthesiz/flstudio-mcp flstudio-mcp`. Marked dangerous: enable/call goes through the Safety barrier.
+
+Ask by voice or text — "сделай грустный лоу-фай бит в ля миноре, 16 тактов" or "подключи фрути и пропиши партию" — or toggle them in `/settings` like any other plugin. The `.mid` files from `nyx-midi` drop straight into FL Studio's Piano Roll.
+
+## Live reconnects
+
+Gemini Live sessions store the latest `session_resumption_update` handle and pass it on reconnect, so a dropped connection (1011 high demand, `go_away`, WebSocket close) resumes the conversation instead of restarting the model. The reconnect intro restates the goal, completed steps and checklist and names the interrupted step, which is redone from the current screen — completed actions are not repeated. Background frames never interrupt a running step, and a SAFETY finish is treated as a refusal (goal kept, re-asked from the current screen), not as a disconnect.

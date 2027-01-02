@@ -19,7 +19,7 @@ cbuffer Params : register(b0)
     float4 uAccentB;     // secondary orb RGB, pulse
     float4 uBackInfo;    // back_w, back_h, has_backdrop (0|1), opacity
     float4 uForm;        // morph from, to, progress 0..1, use accent B
-    float4 uAux;         // x: working, y: answer-card glow, z: orb skin shader id, w: panel material (0 matte / 1 glass / 2 crystal)
+    float4 uAux;         // x: working, y: answer-card glow, z: orb skin shader id, w: panel material (0 matte / 1 glass / 2 crystal / 3 plate off)
 };
 
 Texture2D    gBack : register(t0);
@@ -69,7 +69,9 @@ float powpos(float x, float y);
 float sdPanel(float2 px, float2 c, float2 h, float r) { return sdRound(px, c, h, r); }
 float4 renderGlassPanel(float2 px, float4 box, float rad, float darkStrength, float rimAccent)
 {
-    if (box.z <= 1.0 || box.w <= 1.0)
+    // uAux.w > 2.5 ("None" style): no panel plate at all — the window stays transparent
+    // there and only the orb, text and D2D controls are visible.
+    if (box.z <= 1.0 || box.w <= 1.0 || uAux.w > 2.5)
         return float4(0.0, 0.0, 0.0, 0.0);
     float2 c = box.xy + box.zw * 0.5;
     float2 h = box.zw * 0.5;
