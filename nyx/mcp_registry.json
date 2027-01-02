@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "blender",
+      "label": "Blender",
+      "description": "Control a live Blender scene: objects, materials, rendering.",
+      "category": "3D & graphics",
+      "dangerous": false,
+      "command": ["uvx", "--from", "blender-mcp", "blender-mcp"],
+      "install_command": ["uvx", "--from", "blender-mcp", "blender-mcp", "--help"]
+    },
+    {
+      "id": "meshy",
+      "label": "Meshy",
+      "description": "Generate 3D models from text or an image.",
+      "category": "3D & graphics",
+      "dangerous": false,
+      "command": ["npx", "-y", "meshy-mcp-server"],
+      "install_command": ["npx", "-y", "meshy-mcp-server", "--help"]
+    },
+    {
+      "id": "rodin",
+      "label": "Rodin",
+      "description": "Generate 3D models from text or an image (Hyper3D Rodin).",
+      "category": "3D & graphics",
+      "dangerous": false,
+      "command": ["npx", "-y", "rodin-mcp"],
+      "install_command": ["npx", "-y", "rodin-mcp", "--help"]
+    },
+    {
+      "id": "comfyui",
+      "label": "ComfyUI",
+      "description": "Generate images and video through a local ComfyUI instance.",
+      "category": "3D & graphics",
+      "dangerous": false,
+      "command": ["npx", "-y", "comfyui-mcp-server"],
+      "install_command": ["npx", "-y", "comfyui-mcp-server", "--help"]
+    },
+    {
+      "id": "ffmpeg",
+      "label": "FFmpeg",
+      "description": "Cut, convert and process audio and video files.",
+      "category": "Media",
+      "dangerous": false,
+      "command": ["uvx", "--from", "ffmpeg-mcp", "ffmpeg-mcp"],
+      "install_command": ["uvx", "--from", "ffmpeg-mcp", "ffmpeg-mcp", "--help"]
+    },
+    {
+      "id": "desktop-commander",
+      "label": "Desktop Commander",
+      "description": "Terminal, files and process control on this PC. Powerful: every enable and call asks for approval first.",
+      "category": "System & network",
+      "dangerous": true,
+      "command": ["npx", "-y", "@wonderwhy-er/desktop-commander"],
+      "install_command": ["npx", "-y", "@wonderwhy-er/desktop-commander", "--help"]
+    },
+    {
+      "id": "playwright",
+      "label": "Playwright",
+      "description": "Drive a real browser: open pages, click, fill forms, screenshot.",
+      "category": "System & network",
+      "dangerous": true,
+      "command": ["npx", "-y", "@playwright/mcp@latest"],
+      "install_command": ["npx", "-y", "@playwright/mcp@latest", "--help"]
+    },
+    {
+      "id": "youtube-transcript",
+      "label": "YouTube Transcript",
+      "description": "Read subtitles/transcript of a YouTube video.",
+      "category": "Media",
+      "dangerous": false,
+      "command": ["uvx", "--from", "youtube-transcript-mcp", "youtube-transcript-mcp"],
+      "install_command": ["uvx", "--from", "youtube-transcript-mcp", "youtube-transcript-mcp", "--help"]
+    },
+    {
+      "id": "server-memory",
+      "label": "Memory Server",
+      "description": "Long-term structured memory (knowledge graph) across sessions.",
+      "category": "Memory & code",
+      "dangerous": false,
+      "command": ["npx", "-y", "@modelcontextprotocol/server-memory"],
+      "install_command": ["npx", "-y", "@modelcontextprotocol/server-memory", "--help"]
+    },
+    {
+      "id": "context7",
+      "label": "Context7",
+      "description": "Up-to-date library documentation for coding questions.",
+      "category": "Memory & code",
+      "dangerous": false,
+      "command": ["npx", "-y", "@upstash/context7-mcp"],
+      "install_command": ["npx", "-y", "@upstash/context7-mcp", "--help"]
+    },
+    {
+      "id": "github",
+      "label": "GitHub",
+      "description": "GitHub repositories, issues and pull requests. Needs GITHUB_PERSONAL_ACCESS_TOKEN in the environment.",
+      "category": "Memory & code",
+      "dangerous": false,
+      "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
+      "install_command": ["npx", "-y", "@modelcontextprotocol/server-github", "--help"],
+      "env": {}
+    },
+    {
+      "id": "nyx-midi",
+      "label": "Nyx MIDI Lab (bundled)",
+      "description": "Built-in local MIDI studio, no downloads: generate chord/melody/bass/drum parts, chord progressions and full songs by prompt/style/key, write .mid files, inspect MIDI, and transcribe audio to MIDI when basic-pitch is installed.",
+      "category": "Music & MIDI",
+      "dangerous": false,
+      "command": ["python", "nyx/midi_mcp.py"],
+      "install_command": ["python", "-c", "import sys; sys.path.insert(0, 'nyx'); import midi_mcp; print('ok')"]
+    },
+    {
+      "id": "fl-studio",
+      "label": "FL Studio (MCP)",
+      "description": "Deep control of FL Studio 2025/2026 over MCP (rosasynthesiz/flstudio-mcp): write notes and slides into the Piano Roll, playlist and mixer patterns, quantize parts. Needs FL Studio running plus a virtual MIDI port (loopMIDI on Windows) and its Piano Roll helper script; FL Studio's API cannot load new VSTs, so hang the instrument channel yourself first. Powerful: every enable and call asks for approval. Alternative unofficial builds: calvinw/fl-studio-mcp. Also usable straight from Gemini CLI: gemini mcp add fl-studio -- uvx --from git+https://github.com/rosasynthesiz/flstudio-mcp flstudio-mcp",
+      "category": "Music & MIDI",
+      "dangerous": true,
+      "command": ["uvx", "--from", "git+https://github.com/rosasynthesiz/flstudio-mcp", "flstudio-mcp"],
+      "install_command": ["uvx", "--from", "git+https://github.com/rosasynthesiz/flstudio-mcp", "flstudio-mcp", "--help"]
+    }
+  ]
+}

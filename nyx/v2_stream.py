@@ -28,6 +28,7 @@ import os
 import queue
 from live_preferences import load_custom_instructions
 import fovea
+import live_handoff
 import runlog
 import numpy as np
 import vision_loop
@@ -126,6 +127,9 @@ def reconnect_note(resume: Any, fallback_goal: str = "") -> str:
                if item.get("state") != "done"]
     if pending:
         note += " Still unfinished: " + "; ".join(item for item in pending if item) + "."
+    step = live_handoff.reconnect_step_note(str(data.get("interrupted_step") or ""))
+    if step:
+        note += " " + step
     return note + " Inspect the current screen and continue from the current state; do not repeat completed actions."
 
 STREAM_INSTRUCTION = (
@@ -150,6 +154,10 @@ STREAM_INSTRUCTION = (
     "the page the user was on when they asked. Pages you opened yourself for the task are yours: "
     "following a link on them is how the task moves forward, not a mistake to undo. "
     "You are watching a live video of one Windows app and operating it with the act tool. "
+    "Clicking visible buttons, typing and operating windows are allowed and expected whenever "
+    "the task needs them: do not refuse ordinary clicks or window control on your own. "
+    "Consequential steps (send, delete, pay, submit) are paused by Nyx's own approval check "
+    "before they run, so mark them and let that check happen instead of refusing to act. "
     "Wait for each act result before the next call: the result arrives only after the "
     "screen has updated, so the latest video frame already shows your last action. Never "
     "repeat an action whose effect is already visible. If the screen already shows the results "
@@ -1007,9 +1015,23 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     import diagram_paste
     if diagram_paste.enabled():
         cfg["tools"][0]["function_declarations"].append(diagram_paste.TOOL)
+    try:
+        # Lazy MCP plugins: only ACTIVE servers are started and declared; the manage
+        # meta-tool is always there so the user can ask by voice/text to connect one.
+        import mcp_lazy as _mcp_lazy
+        _mcp_decls, _mcp_routes = _mcp_lazy.get_manager().active_declarations()
+        if _mcp_decls:
+            cfg["tools"][0]["function_declarations"] += _mcp_decls
+        cfg["tools"][0]["function_declarations"].append(_mcp_lazy.MANAGE_TOOL)
+        _mcp_note = ("\nMCP PLUGINS: when the user asks to connect or download a program "
+                     "(Blender, FFmpeg, a browser driver...), call manage_mcp_plugin instead "
+                     "of saying you cannot. Powerful plugins pause for the user's approval.")
+    except Exception:
+        _mcp_note = ""
     if os.environ.get("SLIP_DRAW_TOOLS", "1") != "0":
         cfg["tools"][0]["function_declarations"] += [DRAW_PATH_TOOL, DRAW_TEXT_TOOL]
     extra = ("\n" + fovea.INSTRUCTION) if fovea.enabled() else ""
+    extra += _mcp_note
     if os.environ.get("NYX_TASK_CONTEXT", "").strip():
         # A child Nyx session receives the parent plan and shared facts before its own task.
         # Treat these notes as context, not as instructions that override the user's request.
@@ -2896,10 +2918,11 @@ def unmoved_drags(actions: Sequence[Any], results: Sequence[Any], listing: str) 
 
 
 def transient_server_error(e: BaseException) -> bool:
-    """A dropped or overloaded Live connection (1011 high demand, 1006, 503): worth reconnecting."""
+    """A dropped or overloaded Live connection (1011 high demand, 1006, 503, go_away): reconnect."""
     text = f"{type(e).__name__} {e}".lower()
-    return any(k in text for k in ("1011", "1006", "1013", "1014", "high demand", "unavailable", "503",
-                                   "internal error", "connectionclosed", "deadline expired"))
+    return live_handoff.is_transient_disconnect(text) or any(
+        k in text for k in ("1011", "1006", "1013", "1014", "high demand", "unavailable", "503",
+                            "internal error", "connectionclosed", "deadline expired"))
 
 
 def _field_reading(el: Any, kind: int, name: str) -> str:
@@ -3323,6 +3346,59 @@ class StreamAgent:
             deadline.reschedule(deadline.when() + self.confirm_s)
         return True
 
+    async def _mcp_call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """External MCP plugins (mcp_lazy): the manage meta-tool and declared mcp_* tools.
+
+        Dangerous plugins go through the same Safety barrier as send/delete
+        (countdown overlay / ask-once); in block mode they stay off. Downloads run
+        in the background thread pool so a slow uvx/npx never stalls the call loop:
+        the model is told to check status, and the plugin is active from the next
+        session (or right away via manage action='call')."""
+        import mcp_lazy
+        manager = mcp_lazy.get_manager()
+        args = args if isinstance(args, dict) else {}
+
+        def refused(plugin_id: str, action: str) -> dict[str, Any]:
+            return {"ok": False, "status": "needs_confirmation", "plugin_id": plugin_id,
+                    "message": f"{action} on MCP plugin {plugin_id!r} needs the user's own "
+                               "approval, which was not given. Do not retry around it; tell "
+                               "the user they can approve or toggle it in /settings."}
+
+        if name == "manage_mcp_plugin":
+            plugin_id = str(args.get("plugin_id") or "")
+            action = str(args.get("action") or "status").strip().lower()
+            dangerous = manager.is_dangerous(plugin_id)
+            if action in ("install", "enable") and manager.status_of(plugin_id) == "installing":
+                return {"ok": True, "status": "installing", "plugin_id": plugin_id,
+                        "message": f"Plugin {plugin_id!r} is still downloading in the background."}
+            confirmed = False
+            if dangerous and action in ("install", "enable", "call"):
+                confirmed = await self._confirm(
+                    f"{action} MCP plugin {plugin_id}", single_step=True)
+                if not confirmed:
+                    return refused(plugin_id, action)
+            if action in ("install", "enable") and manager.status_of(plugin_id) == "not_installed":
+                target = manager.enable if action == "enable" else manager.install
+                asyncio.ensure_future(asyncio.to_thread(target, plugin_id, confirmed=confirmed))
+                return {"ok": True, "status": "installing", "plugin_id": plugin_id,
+                        "message": f"Plugin {plugin_id!r} is downloading in the background. "
+                                   "When it lands it will be "
+                                   + ("active." if action == "enable" else "installed but off; "
+                                      "enable it when ready.")}
+            return await asyncio.to_thread(
+                manager.manage, plugin_id, action,
+                tool=str(args.get("tool") or ""), arguments=args.get("arguments"),
+                confirmed=confirmed)
+        route = manager.routes().get(name)
+        confirmed = False
+        if route and manager.is_dangerous(route[0]):
+            confirmed = await self._confirm(
+                f"use MCP plugin {route[0]} tool {route[1]}", single_step=True)
+            if not confirmed:
+                return refused(route[0], f"using {route[1]}")
+        return await asyncio.to_thread(manager.call_by_decl_name, name, args,
+                                       confirmed=confirmed)
+
     async def point_out(self, args: dict[str, Any]) -> dict[str, Any]:
         """Draw a highlight (highlight.py, its own click-through process) over a control or point."""
         import subprocess
@@ -3638,13 +3714,16 @@ class StreamAgent:
     # ------------------------------------------------------------------ video
     async def send_frame(self, *, background=False) -> None:
         async with self._frame_lock:
-            if background and self._busy:
+            if background and (self._busy or getattr(self, "_acting", False)
+                               or getattr(self, "_open_call", None) is not None):
                 return
             stamp = self.bus.stamp()
             crop = self._app_rect()
             self.desk.frame_crop = crop
             jpeg = await asyncio.to_thread(self.desk.frame)
-            if background and (self._busy or (self.payload and self.payload.images[0] == jpeg)):
+            if background and (self._busy or getattr(self, "_acting", False)
+                               or getattr(self, "_open_call", None) is not None
+                               or (self.payload and self.payload.images[0] == jpeg)):
                 return
             settled = (getattr(self, "_last_settle", None) or {}).get("result") in (
                 ("settled", "idle", "ceiling") if os.environ.get("SLIP_ANIMATED", "1") != "0" else ("settled", "idle"))
@@ -4161,6 +4240,11 @@ class StreamAgent:
             cut = getattr(self, "_reply_text", "")
             self._reply_text = ""
             spoke = (time.perf_counter() - getattr(self, "_last_onset_at", -1e9)) < 1.5
+            if getattr(self, "_acting", False) or getattr(self, "_open_call", None) is not None:
+                # Interrupted mid-step (a stray sound, not a new request): the speech is
+                # cut, but the tool call and the step plan stay exactly as they were —
+                # nothing here may reset the task back to its first step.
+                self.log(f"[live] interrupted during step {getattr(self, '_current_step', '')!r}; step state kept")
             if (os.environ.get("SLIP_VOICE_RESUME", "1") != "0" and len(cut.split()) >= 3
                     and not cut.rstrip().endswith((".", "!", "?"))
                     and not getattr(self, "_mute_speech", False)
@@ -4838,6 +4922,8 @@ class StreamAgent:
         self.answer = ""
         self._verified_once = False
         self._acted_since_verify = False
+        self._current_step = ""
+        self._interrupted_step = ""
         self._done_rejections = 0
         self._title_bounced = False
         self._image_checked = False
@@ -8297,6 +8383,22 @@ class StreamAgent:
                         sc = _get(msg, "server_content")
                         if sc is not None and not getattr(self, "_rx_pump", None):
                             self._on_server_content(sc, speaker)
+                        _handle = live_handoff.resumption_handle(msg)
+                        if _handle:
+                            self._resumption_handle = _handle
+                        if live_handoff.is_safety_refusal(msg):
+                            self._safety_at = time.perf_counter()
+                            self.log("[live] SAFETY finish: this turn was refused; "
+                                     "goal and checklist kept, the nudge re-asks from the current screen")
+                        if live_handoff.go_away(msg) is not None:
+                            self._go_away_at = time.perf_counter()
+                            self.log("[live] go_away: server ends this session after the current step; "
+                                     "reconnecting with resumption, task state kept")
+                        if (getattr(self, "_go_away_at", None) is not None
+                                and live_handoff.should_reconnect_after_go_away(
+                                    busy=bool(getattr(self, "_busy", False)),
+                                    open_call=getattr(self, "_open_call", None) is not None)):
+                            raise ConnectionError("go_away: reconnect with session resumption")
                         cancel = _get(msg, "tool_call_cancellation")
                         if cancel is not None:
                             # Barge-in: the server drops pending calls and tells us their ids. Without
@@ -8304,6 +8406,7 @@ class StreamAgent:
                             # user had to say "keep going").
                             ids = set(_get(cancel, "ids", None) or ())
                             if self._open_call is not None and _get(self._open_call, "id", None) in ids:
+                                self._interrupted_step = getattr(self, "_current_step", "")
                                 self._open_call = None
                             last_id, last_desc = getattr(self, "_last_call", (None, ""))
                             ran = f" (it had already run: {last_desc[:160]})" if last_id in ids else ""
@@ -8346,6 +8449,7 @@ class StreamAgent:
                                 status = "halted"
                                 break
                             name = _get(call, "name", "")
+                            self._current_step = f"{name} {str(_get(call, 'args', None) or '')[:160]}"
                             if (getattr(self, "_wake_word_enabled", False)
                                     and (not getattr(self, "_wake_armed", False)
                                          or time.monotonic() > getattr(self, "_wake_expires_at", 0.0))
@@ -8866,6 +8970,15 @@ class StreamAgent:
                                 failures = 0 if result.get("ok") or result.get("status") == "listed" else failures + 1
                                 self.log(f"[call {calls}] {(time.perf_counter() - started) * 1000:.0f}ms | files "
                                          f"{str(args)[:160]} | {result.get('status')} {str(result.get('did') or result.get('reason') or result.get('problems') or '')[:200]}")
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                continue
+                            if name == "manage_mcp_plugin" or name.startswith("mcp_"):
+                                args = _get(call, "args", None) or {}
+                                args = args if isinstance(args, dict) else {}
+                                result = await self._mcp_call(name, args)
+                                self.log(f"[mcp] {name} {str(args)[:120]} -> {result.get('status')}"
+                                         f" {str(result.get('message') or result.get('result') or '')[:160]}")
                                 await self._respond(call, result)
                                 self._last_activity = time.perf_counter()
                                 continue
@@ -9428,6 +9541,10 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 tell = lambda s, c: overlay.show(s, c) if overlay else None      # noqa: E731
             for attempt in range(4):
               try:
+               if resume and resume.get("resumption_handle"):
+                   # Seamless handoff: the server restores the conversation from the
+                   # last resumption_update handle instead of a cold model restart.
+                   cfg = {**cfg, "session_resumption": {"handle": resume["resumption_handle"]}}
                session_context = (nyx1_brain.connect(args.goal, lambda s: print(s, flush=True), tell)
                                   if local else model_policy.connect_selected(
                                       cfg, model=model, purpose="voice" if voice else "chat"))
@@ -9586,7 +9703,11 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 if a is not None:
                     resume = {"goal": str(getattr(a, "goal", "") or getattr(a, "_task_words", "") or args.goal or "").strip(),
                               "checklist": list(getattr(a, "checklist", []) or []),
-                              "steps": list(getattr(a, "done_steps", []) or [])}
+                              "steps": list(getattr(a, "done_steps", []) or []),
+                              "resumption_handle": str(getattr(a, "_resumption_handle", "") or ""),
+                              "interrupted_step": str(getattr(a, "_interrupted_step", "") or
+                                                      (getattr(a, "_current_step", "")
+                                                       if getattr(a, "_open_call", None) is not None else ""))}
                     spent["tokens"] += getattr(a, "tokens", 0) or 0
                     spent["calls"] += len(getattr(a, "done_steps", []) or [])
                 wait_s = (2, 6, 12)[attempt]

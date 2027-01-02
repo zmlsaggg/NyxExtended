@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE};
+use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateEllipticRgn, CreateRectRgn, DeleteObject, SetWindowRgn,
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTOPRIMARY, RGN_OR,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -39,6 +39,9 @@ const WIN_W: i32 = 680;
 const WIN_H: i32 = 560;
 const PILL_W: f32 = 540.0;
 const PILL_MIN_H: f32 = 46.0;
+/// Width (DIP) of the invisible resize band around the visible HUD frame; hit-tested
+/// in WM_NCHITTEST as HTLEFT/HTRIGHT/HTTOP/HTBOTTOM (corners win over edges).
+const EDGE_BAND: f32 = 8.0;
 const ORB_R: f32 = 34.0;
 const ORB_CY: f32 = 48.0;
 const PILL_Y: f32 = 96.0;
@@ -206,7 +209,6 @@ struct App {
     caret_x: f32,
     hidden_from_capture: bool,
     click_through: bool,
-    rgn_key: Vec<i32>,                // last window shape (orb + bar + panel), see shape_window
     duck_until: Option<Instant>,
     // /settings: device lists, current picks, and clickable rows (rect, 0=mic 1=speaker, name).
     settings: Option<(Vec<String>, Vec<String>, String, String, String, String)>,
@@ -223,6 +225,7 @@ struct App {
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
     orb_skin: String,
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
+    mcp_plugins: Arc<Mutex<Vec<(String, String, String, bool)>>>, // (id, label, status, dangerous) for /settings
     target: Option<HWND>,
     cap_h: f32,
     pill_rect: Rect,
@@ -239,6 +242,7 @@ struct App {
     lock_rect: Rect,
     resize_rect: Rect,
     resize_corners: [Rect; 4],
+    frame_rect: Rect,                 // union of orb + pill + open panel: the WM_NCHITTEST resize frame
     settings_rect: Rect,
     orb_radius: f32,
     locked: bool,
@@ -255,10 +259,14 @@ struct App {
     idle_hint_due: Instant,
     idle_hint_index: u32,
     custom_pos: bool,
-    drag_mode: u8, // 0 none, 1 move widget, 2 resize orb
+    drag_mode: u8, // 0 none, 1 move widget (HTCAPTION), 2 resize orb (icon), 3 resize widget (HT* edges/corners)
     drag_start: (i32, i32),
     drag_origin: (i32, i32),
     drag_radius: f32,
+    drag_from_orb: bool,              // the HTCAPTION drag started on the orb: a still click toggles voice
+    resize_hit: isize,                // HT* code that started a mode-3 resize, kept for cursor + delta signs
+    resize_start_rect: (i32, i32, i32, i32), // window rect (x, y, w, h) when the resize grip was grabbed
+    resize_start_scale: f32,
     copied_at: Option<Instant>,
     root_dir: PathBuf,
     shared: Arc<Mutex<Shared>>,
@@ -331,6 +339,26 @@ fn nyx_root() -> PathBuf {
         }
     }
     std::env::current_dir().unwrap_or_default()
+}
+
+/// MCP plugin rows for /settings, from the Python lazy manager's --status-json
+/// (nyx/mcp_lazy.py): (id, label, status, dangerous). Empty when Python is absent.
+fn fetch_mcp_plugins(py: &PathBuf, root: &PathBuf) -> Vec<(String, String, String, bool)> {
+    let mut cmd = Command::new(py);
+    cmd.current_dir(root)
+        .arg(root.join("nyx").join("mcp_lazy.py"))
+        .arg("--status-json")
+        .creation_flags(CREATE_NO_WINDOW);
+    let Ok(out) = cmd.output() else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return Vec::new() };
+    let Some(rows) = v.as_array() else { return Vec::new() };
+    rows.iter().filter_map(|row| {
+        let get = |k: &str| row.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let id = get("id");
+        if id.is_empty() { return None; }
+        Some((id, get("label"), get("status"),
+              row.get("dangerous").and_then(|x| x.as_bool()).unwrap_or(false)))
+    }).collect()
 }
 
 fn is_skip_class(cls: &str) -> bool {
@@ -542,52 +570,93 @@ impl App {
         }
     }
 
-    /// Cut the window down to what is drawn (orb, bar, open panel). The window is a 680x560
-    /// box; outside these shapes it now does not exist for the mouse at all, so windows of other
-    /// apps under it can be dragged and closed (12-18: WS_EX_TRANSPARENT alone let the first drag
-    /// of Chrome's title bar through, then swallowed the next ones).
-    fn shape_window(&mut self) {
-        let s = self.dpi / 96.0;
-        let mut parts: Vec<[i32; 6]> = Vec::new();
-        // Plain rectangles around the glass (rounded regions are jagged and cut the glass's
-        // anti-aliased corners, 12-18); only the orb is round.
-        for (r, pad, ellipse) in [(self.orb_rect, 10.0f32, true), (self.pill_rect, 6.0, false),
-                                  (self.cap_rect, 6.0, false), (self.skin_prev_rect, 2.0, true), (self.skin_next_rect, 2.0, true),
-                                  (self.lock_rect, 1.0, true), (self.resize_rect, 1.0, true), (self.settings_rect, 2.0, true)] {
-            if r.w > 1.0 && r.h > 1.0 {
-                let rad = ((r.h + pad * 2.0).min(56.0) * s).round() as i32;
-                parts.push([((r.x - pad) * s).floor() as i32, ((r.y - pad) * s).floor() as i32,
-                            ((r.x + r.w + pad) * s).ceil() as i32, ((r.y + r.h + pad) * s).ceil() as i32,
-                            rad, ellipse as i32]);
-            }
+    /// Interactive controls that must stay HTCLIENT even inside the caption/resize zones:
+    /// buttons, skin arrows, lock, orb-resize icon, input field, settings rows, choices.
+    fn is_interactive(&self, x: f32, y: f32) -> bool {
+        self.mic_rect.contains(x, y) || self.stop_rect.contains(x, y) || self.spk_rect.contains(x, y)
+            || self.copy_rect.contains(x, y) || self.skin_prev_rect.contains(x, y)
+            || self.skin_next_rect.contains(x, y) || self.lock_rect.contains(x, y)
+            || self.resize_rect.contains(x, y) || self.settings_rect.contains(x, y)
+            || self.input_rect.contains(x, y)
+            || self.settings_rows.iter().any(|r| r.0.contains(x, y))
+            || self.choice_rects.iter().any(|r| r.0.contains(x, y))
+    }
+
+    /// The one hit-test authority, called from WM_NCHITTEST (and WM_SETCURSOR / the
+    /// click-through toggle). Coordinates are widget DIP, origin at the window corner.
+    /// Priority: controls (HTCLIENT) -> resize corners/edges around the visible frame
+    /// (HTTOPLEFT...HTBOTTOM) -> caption drag surface (orb, open panel background) ->
+    /// the bar itself (HTCLIENT, click-to-type) -> HTTRANSPARENT everywhere else, so the
+    /// empty 680x560 box never swallows clicks meant for the app below. No thick-frame
+    /// style and no window region: the DirectComposition surface is premultiplied alpha, so
+    /// outside the drawn shapes there is simply nothing to see or hit.
+    fn hit_test(&self, x: f32, y: f32) -> isize {
+        if self.is_interactive(x, y) {
+            return HTCLIENT as isize;
         }
         if !self.locked {
-            for r in self.resize_corners {
-                if r.w > 1.0 && r.h > 1.0 {
-                    parts.push([(r.x * s).floor() as i32, (r.y * s).floor() as i32,
-                                ((r.x + r.w) * s).ceil() as i32, ((r.y + r.h) * s).ceil() as i32,
-                                4, 0]);
+            if self.resize_corners[0].contains(x, y) { return HTTOPLEFT as isize; }
+            if self.resize_corners[1].contains(x, y) { return HTTOPRIGHT as isize; }
+            if self.resize_corners[2].contains(x, y) { return HTBOTTOMLEFT as isize; }
+            if self.resize_corners[3].contains(x, y) { return HTBOTTOMRIGHT as isize; }
+            let fr = self.frame_rect;
+            if fr.w > 1.0 && fr.h > 1.0 {
+                let b = EDGE_BAND;
+                let grow = 9.0; // corner grips are 18 DIP squares centred on the frame corners
+                if (x - fr.x).abs() <= b && y > fr.y + grow && y < fr.y + fr.h - grow {
+                    return HTLEFT as isize;
+                }
+                if (x - (fr.x + fr.w)).abs() <= b && y > fr.y + grow && y < fr.y + fr.h - grow {
+                    return HTRIGHT as isize;
+                }
+                if (y - fr.y).abs() <= b && x > fr.x + grow && x < fr.x + fr.w - grow {
+                    return HTTOP as isize;
+                }
+                if (y - (fr.y + fr.h)).abs() <= b && x > fr.x + grow && x < fr.x + fr.w - grow {
+                    return HTBOTTOM as isize;
                 }
             }
+            if self.orb_rect.contains(x, y) || self.cap_rect.contains(x, y) {
+                return HTCAPTION as isize;
+            }
         }
-        let key: Vec<i32> = parts.iter().flatten().copied().collect();
-        if key == self.rgn_key {
+        if self.pill_rect.contains(x, y) || self.cap_rect.contains(x, y) || self.orb_rect.contains(x, y) {
+            HTCLIENT as isize
+        } else {
+            HTTRANSPARENT as isize
+        }
+    }
+
+    /// End a capture drag/resize (WM_LBUTTONUP / WM_NCLBUTTONUP): a still click on the
+    /// orb toggles voice, a real drag just moves; either way position/scale persist.
+    fn finish_drag(&mut self) {
+        if self.drag_mode == 0 {
             return;
         }
-        self.rgn_key = key;
-        unsafe {
-            let rgn = CreateRectRgn(0, 0, 0, 0);
-            for p in &parts {
-                let part = if p[5] == 1 {
-                    CreateEllipticRgn(p[0], p[1], p[2], p[3])
-                } else {
-                    CreateRectRgn(p[0], p[1], p[2], p[3])
-                };
-                let _ = CombineRgn(Some(rgn), Some(rgn), Some(part), RGN_OR);
-                let _ = DeleteObject(part.into());
-            }
-            // The system owns the region from here on.
-            let _ = SetWindowRgn(self.hwnd, Some(rgn), true);
+        let mut pt = POINT::default();
+        unsafe { let _ = GetCursorPos(&mut pt); }
+        let click = self.drag_mode == 1 && self.drag_from_orb
+            && (pt.x - self.drag_start.0).abs() < 7
+            && (pt.y - self.drag_start.1).abs() < 7;
+        self.drag_mode = 0;
+        self.drag_from_orb = false;
+        self.resize_hit = 0;
+        unsafe { let _ = ReleaseCapture(); }
+        if click {
+            self.orb_pulse_at = Some(Instant::now());
+            self.toggle_voice();
+        }
+        self.persist_widget_settings();
+        self.render();
+    }
+
+    /// Panel background plate: off by default ("None" style); NYX_BAR_PANEL_BACKDROP=1/0
+    /// forces it on/off regardless of the saved Matte/Glass/Crystal choice.
+    fn panel_backdrop_enabled(&self) -> bool {
+        match std::env::var("NYX_BAR_PANEL_BACKDROP").ok().as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => self.bg_style != "None",
         }
     }
 
@@ -907,6 +976,47 @@ impl App {
         });
     }
 
+    fn refresh_mcp_plugins(&self) {
+        let shared = self.mcp_plugins.clone();
+        let py = self.python_exe();
+        let root = self.root_dir.clone();
+        std::thread::spawn(move || {
+            let rows = fetch_mcp_plugins(&py, &root);
+            if !rows.is_empty() {
+                *shared.lock().unwrap() = rows;
+            }
+        });
+    }
+
+    /// One click on an MCP plugin row: download when missing, enable when installed
+    /// but off, disable when active. Runs through the Python manager in the
+    /// background (install may take a while); the click itself is the operator's
+    /// confirmation, hence --yes even for dangerous plugins.
+    fn mcp_plugin_action(&self, plugin_id: String, status: String) {
+        let action = match status.as_str() {
+            "active" => "disable",
+            "installed_disabled" => "enable",
+            "installing" => return,
+            _ => "install",
+        };
+        let shared = self.mcp_plugins.clone();
+        let py = self.python_exe();
+        let root = self.root_dir.clone();
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new(&py);
+            cmd.current_dir(&root)
+                .arg(root.join("nyx").join("mcp_lazy.py"))
+                .args([action, &plugin_id, "--yes"])
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.output();
+            let rows = fetch_mcp_plugins(&py, &root);
+            if !rows.is_empty() {
+                *shared.lock().unwrap() = rows;
+            }
+        });
+    }
+
     fn refresh_key_status(&mut self) {
         for (i, (_, target, env_var)) in KEY_SLOTS.iter().enumerate() {
             self.key_saved[i] = has_cred(target, env_var);
@@ -948,11 +1058,23 @@ impl App {
         };
         self.perms = perms_label(&get("permissions")).to_string();
         self.refresh_devices();
+        self.refresh_mcp_plugins();
         self.refresh_key_status();
     }
 
     /// Step a setting to the next (or previous) choice; "" in the list is the default.
     fn cycle_setting(&mut self, kind: u8, back: bool) {
+        if kind >= 30 {
+            // MCP plugin row: download / enable / disable in the background.
+            let idx = (kind - 30) as usize;
+            let snap = self.mcp_plugins.lock().map(|v| v.clone()).unwrap_or_default();
+            if let Some((id, _label, status, _dangerous)) = snap.get(idx) {
+                let (id, status) = (id.clone(), status.clone());
+                self.mcp_plugin_action(id, status);
+                self.refresh_mcp_plugins();
+            }
+            return;
+        }
         if kind >= 20 {
             let idx = (kind - 20) as usize;
             if idx < KEY_SLOTS.len() {
@@ -981,7 +1103,7 @@ impl App {
             4 => (vec!["Never".to_string(), "Go ahead".to_string(), "Bypass".to_string()], self.perms.clone()),
             5 => (skins, st.5.clone()),
             6 => (vec!["Gemini Live".to_string(), "OpenAI Realtime".to_string(), "Grok Voice".to_string()], self.voice_provider.clone()),
-            7 => (vec!["Matte".to_string(), "Glass".to_string(), "Crystal".to_string()], self.bg_style.clone()),
+            7 => (vec!["None".to_string(), "Matte".to_string(), "Glass".to_string(), "Crystal".to_string()], self.bg_style.clone()),
             8 => (vec!["Off".to_string(), "On".to_string()], if self.repeat_enabled { "On" } else { "Off" }.to_string()),
             9 => (vec!["Off".to_string(), "On".to_string()], if self.multi_window { "On" } else { "Off" }.to_string()),
             10 => (vec!["Off".to_string(), "On".to_string()], if self.allow_user_clicks { "On" } else { "Off" }.to_string()),
@@ -1593,29 +1715,30 @@ impl App {
         let caption = if self.settings.is_some() { String::new() } else { caption };
         self.settings_rows.clear();
         let mut settings_heads: Vec<(f32, &'static str)> = Vec::new();
-        let mut settings_vals: Vec<(f32, &'static str, String, bool)> = Vec::new();
+        let mut settings_vals: Vec<(f32, String, String, bool)> = Vec::new();
         let brain_now = self.brain.clone();
+        let mcp_now = self.mcp_plugins.lock().map(|v| v.clone()).unwrap_or_default();
         let perms_now = self.perms.clone();
         let key_saved_now = self.key_saved;
         let editing_key_now = self.editing_key;
         let scroll_now = self.settings_scroll;
         if let Some((_, _, mic, sp, vo, skin)) = &self.settings {
-            let mut all_rows: Vec<(u8, &'static str, String, bool)> = vec![
-                (0u8, "Microphone", if mic.is_empty() { "Windows default".into() } else { mic.clone() }, false),
-                (1u8, "Speaker", if sp.is_empty() { "Windows default".into() } else { sp.clone() }, false),
-                (2u8, "Voice", if vo.is_empty() { "Default voice".into() } else { vo.clone() }, false),
-                (6u8, "Voice AI", if self.voice_provider.is_empty() { "Gemini Live".into() } else { self.voice_provider.clone() }, false),
-                (3u8, "Brain", if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
-                (4u8, "Permissions", if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
-                (5u8, "Orb skin", skin.clone(), false),
-                (7u8, "Panel background", self.bg_style.clone(), false),
-                (8u8, "Repeat after success", if self.repeat_enabled { "On" } else { "Off" }.into(), false),
-                (9u8, "Multi-task windows", if self.multi_window { "On" } else { "Off" }.into(), false),
-                (10u8, "Autonomy", if self.allow_user_clicks { "On" } else { "Off" }.into(), false),
-                (11u8, "Wake name mode", if self.wake_word { "On" } else { "Off" }.into(), false),
-                (12u8, "No API mode", self.no_api_mode.clone(), false),
-                (13u8, "Playground", self.no_api_site.clone(), false),
-                (14u8, "Mouse speed", self.mouse_speed.clone(), false),
+            let mut all_rows: Vec<(u8, String, String, bool)> = vec![
+                (0u8, "Microphone".into(), if mic.is_empty() { "Windows default".into() } else { mic.clone() }, false),
+                (1u8, "Speaker".into(), if sp.is_empty() { "Windows default".into() } else { sp.clone() }, false),
+                (2u8, "Voice".into(), if vo.is_empty() { "Default voice".into() } else { vo.clone() }, false),
+                (6u8, "Voice AI".into(), if self.voice_provider.is_empty() { "Gemini Live".into() } else { self.voice_provider.clone() }, false),
+                (3u8, "Brain".into(), if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
+                (4u8, "Permissions".into(), if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
+                (5u8, "Orb skin".into(), skin.clone(), false),
+                (7u8, "Panel background".into(), self.bg_style.clone(), false),
+                (8u8, "Repeat after success".into(), if self.repeat_enabled { "On" } else { "Off" }.into(), false),
+                (9u8, "Multi-task windows".into(), if self.multi_window { "On" } else { "Off" }.into(), false),
+                (10u8, "Autonomy".into(), if self.allow_user_clicks { "On" } else { "Off" }.into(), false),
+                (11u8, "Wake name mode".into(), if self.wake_word { "On" } else { "Off" }.into(), false),
+                (12u8, "No API mode".into(), self.no_api_mode.clone(), false),
+                (13u8, "Playground".into(), self.no_api_site.clone(), false),
+                (14u8, "Mouse speed".into(), self.mouse_speed.clone(), false),
             ];
             for (ki, (label, _, _)) in KEY_SLOTS.iter().enumerate() {
                 let status = if editing_key_now == Some(ki) {
@@ -1625,7 +1748,18 @@ impl App {
                 } else {
                     "Not set  \u{00B7}  click to add".to_string()
                 };
-                all_rows.push((20u8 + ki as u8, label, status, true));
+                all_rows.push((20u8 + ki as u8, label.to_string(), status, true));
+            }
+            // MCP plugins (lazy catalog): click downloads, then enables, then disables.
+            for (i, (_pid, label, status, dangerous)) in mcp_now.iter().enumerate() {
+                let shown = match status.as_str() {
+                    "active" => "Active  \u{00B7}  click to disable".to_string(),
+                    "installed_disabled" => "Installed  \u{00B7}  off  \u{00B7}  click to enable".to_string(),
+                    "installing" => "Downloading\u{2026}".to_string(),
+                    _ => "Click to download".to_string(),
+                };
+                let head = if *dangerous { format!("{label} !") } else { label.clone() };
+                all_rows.push((30u8 + i as u8, head, shown, true));
             }
             let max_vis = 5usize;
             let start = scroll_now.min(all_rows.len().saturating_sub(max_vis));
@@ -1732,17 +1866,24 @@ impl App {
                 self.cap_rect = Rect::default();
             }
         }
-        let panel_bottom = if self.cap_rect.h > 0.0 {
-            self.cap_rect.y + self.cap_rect.h
-        } else {
-            self.pill_rect.y + self.pill_rect.h
-        };
-        let corner = 18.0;
+        // Visible frame (orb + pill + open panel): WM_NCHITTEST puts the resize band on
+        // its edges and its 18 DIP corner grips on its corners — never on the window box.
+        let (mut fx0, mut fy0) = (self.pill_rect.x.min(self.orb_rect.x), self.pill_rect.y.min(self.orb_rect.y));
+        let (mut fx1, mut fy1) = ((self.pill_rect.x + self.pill_rect.w).max(self.orb_rect.x + self.orb_rect.w),
+                                  (self.pill_rect.y + self.pill_rect.h).max(self.orb_rect.y + self.orb_rect.h));
+        if self.cap_rect.h > 0.0 {
+            fx0 = fx0.min(self.cap_rect.x);
+            fy0 = fy0.min(self.cap_rect.y);
+            fx1 = fx1.max(self.cap_rect.x + self.cap_rect.w);
+            fy1 = fy1.max(self.cap_rect.y + self.cap_rect.h);
+        }
+        self.frame_rect = Rect::new(fx0, fy0, fx1 - fx0, fy1 - fy0);
+        let grip = 9.0; // half of the 18 DIP corner grip, centred on the frame corner
         self.resize_corners = [
-            Rect::new(pill_x - 8.0, PILL_Y - 8.0, corner, corner), // top-left
-            Rect::new(pill_x + PILL_W - corner + 8.0, PILL_Y - 8.0, corner, corner), // top-right
-            Rect::new(pill_x - 8.0, panel_bottom - corner + 8.0, corner, corner), // bottom-left
-            Rect::new(pill_x + PILL_W - corner + 8.0, panel_bottom - corner + 8.0, corner, corner), // bottom-right
+            Rect::new(fx0 - grip, fy0 - grip, 18.0, 18.0), // top-left
+            Rect::new(fx1 - grip, fy0 - grip, 18.0, 18.0), // top-right
+            Rect::new(fx0 - grip, fy1 - grip, 18.0, 18.0), // bottom-left
+            Rect::new(fx1 - grip, fy1 - grip, 18.0, 18.0), // bottom-right
         ];
         let settings_rows = self.settings_rows.clone();
         let settings_cur = self.settings.as_ref().map(|s| (s.2.clone(), s.3.clone(), s.4.clone(), s.5.clone()));
@@ -1770,14 +1911,22 @@ impl App {
             }
         };
 
+        // The panel plate is off by default (bg_style "None"): the shader gets an empty
+        // pill box, so only the orb, text and controls are drawn on the transparent surface.
+        let panel_on = self.panel_backdrop_enabled();
+        let pill_param = if panel_on {
+            [pill_x * scale, PILL_Y * scale, PILL_W * scale,
+             (pill_h + if self.cap_h > 0.0 { 10.0 * (self.cap_h / 12.0).min(1.0) + self.cap_h } else { 0.0 }) * scale]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
         let params = HudParams {
             size: [0.0, 0.0],
             scale,
             time: t,
             orb: [w_dip * 0.5 * scale, ORB_CY * scale, self.orb_radius * scale, orb_mode],
             // One glass panel: when there is a reply or settings, the bar grows down to hold it.
-            pill: [pill_x * scale, PILL_Y * scale, PILL_W * scale,
-                   (pill_h + if self.cap_h > 0.0 { 10.0 * (self.cap_h / 12.0).min(1.0) + self.cap_h } else { 0.0 }) * scale],
+            pill: pill_param,
             cap: [0.0, 0.0, 0.0, 0.0],
             accent_a: acc_a,
             accent_b: { let _ = acc_b; form_tint },
@@ -1785,7 +1934,7 @@ impl App {
             form: [self.form.0 as f32, self.form.1 as f32, morph_k,
                    self.orb_pulse_at.map(|at| (1.0 - at.elapsed().as_secs_f32() / 0.85).clamp(0.0, 1.0)).unwrap_or(0.0)],
             aux: [if running { 1.0 } else { 0.0 }, if card.is_some() { 1.0 } else { 0.0 },
-                  orb_skin_id(&self.orb_skin), match self.bg_style.as_str() { "Glass" => 1.0, "Crystal" => 2.0, _ => 0.0 }],
+                  orb_skin_id(&self.orb_skin), match self.bg_style.as_str() { "Glass" => 1.0, "Crystal" => 2.0, "None" => 3.0, _ => 0.0 }],
         };
         let copied = self.copied_at.map(|c| c.elapsed().as_secs_f32() < 1.6).unwrap_or(false);
         let copy_rect = self.copy_rect;
@@ -2027,7 +2176,7 @@ impl App {
                     }
                 }
                 let foot = if scroll_now == 0 {
-                    "Scroll down for No API & API keys  \u{00B7}  Esc to close"
+                    "Scroll down for MCP plugins, No API & API keys  \u{00B7}  Esc to close"
                 } else {
                     "Scroll up for devices & Brain  \u{00B7}  Click a key to set/clear  \u{00B7}  Esc to close"
                 };
@@ -2131,22 +2280,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_NCHITTEST => {
+            // Borderless window (WS_POPUP only, no thick frame, no caption style): all
+            // move/resize zones come from here — edges/corners of the visible frame
+            // resize, the orb and panel background are HTCAPTION drag surface, controls
+            // stay HTCLIENT, and everything outside the drawn shapes is HTTRANSPARENT.
             let sx = (lparam.0 & 0xFFFF) as i16 as i32;
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let scale = app.dpi / 96.0;
             let x = (sx - app.pos.0) as f32 / scale;
             let y = (sy - app.pos.1) as f32 / scale;
-            if !app.locked {
-                if app.resize_corners[0].contains(x, y) { return LRESULT(HTTOPLEFT as isize); }
-                if app.resize_corners[1].contains(x, y) { return LRESULT(HTTOPRIGHT as isize); }
-                if app.resize_corners[2].contains(x, y) { return LRESULT(HTBOTTOMLEFT as isize); }
-                if app.resize_corners[3].contains(x, y) { return LRESULT(HTBOTTOMRIGHT as isize); }
-            }
-            if app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y) || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.settings_rect.contains(x, y) {
-                LRESULT(HTCLIENT as isize)
-            } else {
-                LRESULT(HTTRANSPARENT as isize)
-            }
+            LRESULT(app.hit_test(x, y))
         }
         WM_SETCURSOR => {
             let mut pt = POINT::default();
@@ -2154,18 +2297,28 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let scale = app.dpi / 96.0;
             let x = (pt.x - app.pos.0) as f32 / scale;
             let y = (pt.y - app.pos.1) as f32 / scale;
-            let id = if !app.locked && (app.resize_corners[0].contains(x, y) || app.resize_corners[3].contains(x, y)) {
+            // Mid-drag the cursor keeps the grabbed zone's shape even outside the frame.
+            let hit = match app.drag_mode {
+                3 => app.resize_hit,
+                1 => HTCAPTION as isize,
+                _ => app.hit_test(x, y),
+            };
+            let id = if hit == HTTOPLEFT as isize || hit == HTBOTTOMRIGHT as isize {
                 IDC_SIZENWSE
-            } else if !app.locked && (app.resize_corners[1].contains(x, y) || app.resize_corners[2].contains(x, y)) {
+            } else if hit == HTTOPRIGHT as isize || hit == HTBOTTOMLEFT as isize {
                 IDC_SIZENESW
-            } else if !app.locked && app.resize_rect.contains(x, y) {
-                IDC_SIZENWSE
-            } else if !app.locked && app.orb_rect.contains(x, y) {
+            } else if hit == HTLEFT as isize || hit == HTRIGHT as isize {
+                IDC_SIZEWE
+            } else if hit == HTTOP as isize || hit == HTBOTTOM as isize {
+                IDC_SIZENS
+            } else if hit == HTCAPTION as isize {
                 IDC_SIZEALL
-            } else if app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
-                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.settings_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) || app.choice_rects.iter().any(|r| r.0.contains(x, y)) {
+            } else if hit == HTCLIENT as isize && !app.locked && app.resize_rect.contains(x, y) {
+                IDC_SIZENWSE
+            } else if hit == HTCLIENT as isize && (app.mic_rect.contains(x, y) || app.stop_rect.contains(x, y) || app.spk_rect.contains(x, y)
+                || app.copy_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y) || app.lock_rect.contains(x, y) || app.settings_rect.contains(x, y) || app.settings_rows.iter().any(|r| r.0.contains(x, y)) || app.choice_rects.iter().any(|r| r.0.contains(x, y))) {
                 IDC_HAND
-            } else if app.input_rect.contains(x, y) {
+            } else if hit == HTCLIENT as isize && app.input_rect.contains(x, y) {
                 IDC_IBEAM
             } else {
                 IDC_ARROW
@@ -2187,30 +2340,88 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else if app.drag_mode == 2 {
                 let delta = (pt.x - app.drag_start.0 + pt.y - app.drag_start.1) as f32 * 0.22;
                 app.orb_radius = (app.drag_radius + delta).clamp(22.0, 72.0);
+            } else if app.drag_mode == 3 {
+                // Resize grip around the visible frame (not the window edge): grow/shrink
+                // the whole widget on the grabbed axes, keep the 680x560 aspect (WM_SIZE
+                // re-derives widget_scale/dpi from the new size), and anchor the opposite
+                // edge — dragging HTLEFT keeps the right edge where it was, and so on.
+                let (ox, oy, ow, oh) = app.resize_start_rect;
+                let bw = WIN_W as f32 * app.base_dpi / 96.0;
+                let bh = WIN_H as f32 * app.base_dpi / 96.0;
+                let hit = app.resize_hit;
+                let dx = (pt.x - app.drag_start.0) as f32;
+                let dy = (pt.y - app.drag_start.1) as f32;
+                let (mut ds, mut axes) = (0.0f32, 0.0f32);
+                if hit == HTRIGHT as isize || hit == HTTOPRIGHT as isize || hit == HTBOTTOMRIGHT as isize {
+                    ds += dx / bw.max(1.0); axes += 1.0;
+                }
+                if hit == HTLEFT as isize || hit == HTTOPLEFT as isize || hit == HTBOTTOMLEFT as isize {
+                    ds += -dx / bw.max(1.0); axes += 1.0;
+                }
+                if hit == HTBOTTOM as isize || hit == HTBOTTOMLEFT as isize || hit == HTBOTTOMRIGHT as isize {
+                    ds += dy / bh.max(1.0); axes += 1.0;
+                }
+                if hit == HTTOP as isize || hit == HTTOPLEFT as isize || hit == HTTOPRIGHT as isize {
+                    ds += -dy / bh.max(1.0); axes += 1.0;
+                }
+                let s = (app.resize_start_scale + ds / axes.max(1.0)).clamp(0.65, 1.60);
+                let nw = (WIN_W as f32 * app.base_dpi / 96.0 * s).round() as i32;
+                let nh = (WIN_H as f32 * app.base_dpi / 96.0 * s).round() as i32;
+                let left_side = hit == HTLEFT as isize || hit == HTTOPLEFT as isize || hit == HTBOTTOMLEFT as isize;
+                let top_side = hit == HTTOP as isize || hit == HTTOPLEFT as isize || hit == HTTOPRIGHT as isize;
+                let nx = if left_side { ox + ow - nw } else { ox };
+                let ny = if top_side { oy + oh - nh } else { oy };
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), nx, ny, nw, nh, SWP_NOACTIVATE);
             }
             app.render();
             LRESULT(0)
         }
-        WM_LBUTTONUP if app.drag_mode != 0 => {
+        // HTCAPTION / resize-edge presses land here (WM_NCHITTEST classified them): take
+        // the mouse capture and drive the same drag in WM_MOUSEMOVE, instead of the
+        // system sizing loop, whose edges are the window box edges — ours sit on the
+        // visible frame inside a mostly transparent window.
+        WM_NCLBUTTONDOWN => {
+            let hit = wparam.0 as isize;
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let scale = app.dpi / 96.0;
+            let x = (sx - app.pos.0) as f32 / scale;
+            let y = (sy - app.pos.1) as f32 / scale;
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let click = app.drag_mode == 1
-                && (pt.x - app.drag_start.0).abs() < 7
-                && (pt.y - app.drag_start.1).abs() < 7;
-            app.drag_mode = 0;
-            let _ = ReleaseCapture();
-            if click {
-                app.orb_pulse_at = Some(Instant::now());
-                app.toggle_voice();
+            let resize_hits = [HTLEFT as isize, HTRIGHT as isize, HTTOP as isize, HTBOTTOM as isize,
+                               HTTOPLEFT as isize, HTTOPRIGHT as isize, HTBOTTOMLEFT as isize, HTBOTTOMRIGHT as isize];
+            if hit == HTCAPTION as isize && !app.locked {
+                app.drag_mode = 1;
+                app.drag_start = (pt.x, pt.y);
+                app.drag_origin = app.pos;
+                app.drag_from_orb = app.orb_rect.contains(x, y);
+                let _ = SetCapture(hwnd);
+                LRESULT(0)
+            } else if !app.locked && resize_hits.contains(&hit) {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                app.resize_start_rect = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
+                app.resize_start_scale = app.widget_scale;
+                app.resize_hit = hit;
+                app.drag_mode = 3;
+                app.drag_start = (pt.x, pt.y);
+                app.drag_from_orb = false;
+                let _ = SetCapture(hwnd);
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
-            app.persist_widget_settings();
-            app.render();
+        }
+        WM_LBUTTONUP | WM_NCLBUTTONUP if app.drag_mode != 0 => {
+            app.finish_drag();
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let max_scroll = (15 + KEY_SLOTS.len()).saturating_sub(5);
+                let plugin_rows = app.mcp_plugins.lock().map(|v| v.len()).unwrap_or(0);
+                let max_scroll = (15 + KEY_SLOTS.len() + plugin_rows).saturating_sub(5);
                 if delta < 0 {
                     app.settings_scroll = (app.settings_scroll + 1).min(max_scroll);
                 } else if delta > 0 {
@@ -2403,20 +2614,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_TIMER | WM_APP_UPDATE => {
-            // Click-through everywhere except the orb, the bar and its panel. HTTRANSPARENT
-            // only passes clicks to windows of this same thread, so the empty parts of the
-            // window swallowed clicks meant for the app below (live: Amazon's checkbox could
-            // not be clicked until the bar was moved away). WS_EX_TRANSPARENT really passes them.
+            // Click-through everywhere WM_NCHITTEST says HTTRANSPARENT (everything outside
+            // the orb, bar, panel and resize grips). HTTRANSPARENT alone only passes clicks
+            // to windows of this same thread, so the empty parts of the window swallowed
+            // clicks meant for the app below (live: Amazon's checkbox could not be clicked
+            // until the bar was moved away). WS_EX_TRANSPARENT really passes them. There is
+            // no window region any more: the composition surface is transparent outside the
+            // drawn shapes, and this toggle is the only thing deciding who gets the mouse.
             {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let scale = app.dpi / 96.0;
                 let x = (pt.x - app.pos.0) as f32 / scale;
                 let y = (pt.y - app.pos.1) as f32 / scale;
-                let over = app.visible && (app.pill_rect.contains(x, y) || app.cap_rect.contains(x, y)
-                    || app.orb_rect.contains(x, y) || app.skin_prev_rect.contains(x, y) || app.skin_next_rect.contains(x, y)
-                    || app.lock_rect.contains(x, y) || app.resize_rect.contains(x, y) || app.settings_rect.contains(x, y)
-                    || app.resize_corners.iter().any(|r| r.contains(x, y)));
+                let over = app.visible && (app.drag_mode != 0 || app.hit_test(x, y) != HTTRANSPARENT as isize);
                 let want_through = !over;
                 if want_through != app.click_through {
                     app.click_through = want_through;
@@ -2425,7 +2636,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if want_through { ex | t } else { ex & !t });
                 }
             }
-            app.shape_window();
             if let Some(t) = app.duck_until {
                 if Instant::now() >= t {
                     app.duck_until = None;
@@ -2466,7 +2676,7 @@ fn main() -> windows::core::Result<()> {
         let widget_scale = ui_prefs.get("widget_scale").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.65, 1.60) as f32;
         let repeat_enabled = ui_prefs.get("repeat_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
         let bg_style = ui_prefs.get("bg_style").and_then(|v| v.as_str())
-            .filter(|s| ["Matte", "Glass", "Crystal"].contains(s)).unwrap_or("Glass").to_string();
+            .filter(|s| ["None", "Matte", "Glass", "Crystal"].contains(s)).unwrap_or("None").to_string();
         let multi_window = ui_prefs.get("multi_window").and_then(|v| v.as_bool()).unwrap_or(false);
         let allow_user_clicks = ui_prefs.get("allow_user_clicks").and_then(|v| v.as_bool()).unwrap_or(false);
         let wake_word = ui_prefs.get("wake_word").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2478,7 +2688,7 @@ fn main() -> windows::core::Result<()> {
             ex,
             cls,
             PCWSTR(w!("Nyx").as_ptr()),
-            WS_POPUP | WS_THICKFRAME,
+            WS_POPUP, // no thick-frame/caption styles: there is no system frame to paint
             mr.0 + (mr.2 - mr.0 - WIN_W) / 2,
             mr.1 + 8,
             WIN_W,
@@ -2488,8 +2698,13 @@ fn main() -> windows::core::Result<()> {
             Some(hinst.into()),
             None,
         )?;
-        // Hide the non-client frame while keeping WS_THICKFRAME for the custom resize hit areas.
-        // Windows 11 otherwise paints a bright border around this transparent, captionless HUD.
+        // Fully transparent window: extend the DWM frame into the whole client area (-1)
+        // so DWM never paints a border or backdrop behind the DirectComposition surface
+        // (premultiplied alpha, cleared to 0,0,0,0 in gfx.rs). Move/resize zones are
+        // purely WM_NCHITTEST's business now; the border-color guard below stays as a
+        // belt-and-braces for any DWM border the popup might still grow on Windows 11.
+        let full_client = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &full_client);
         let no_dwm_border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -2537,7 +2752,6 @@ fn main() -> windows::core::Result<()> {
             caret_x: -1.0,
             hidden_from_capture: false,
             click_through: false,
-            rgn_key: Vec::new(),
             duck_until: None,
             settings: None,
             settings_scroll: 0,
@@ -2572,6 +2786,7 @@ fn main() -> windows::core::Result<()> {
             settings_rows: Vec::new(),
             choice_rects: Vec::new(),
             devices: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+            mcp_plugins: Arc::new(Mutex::new(Vec::new())),
             target: initial_target,
             cap_h: 0.0,
             pill_rect: Rect::default(),
@@ -2590,6 +2805,7 @@ fn main() -> windows::core::Result<()> {
             lock_rect: Rect::default(),
             resize_rect: Rect::default(),
             resize_corners: [Rect::default(); 4],
+            frame_rect: Rect::default(),
             settings_rect: Rect::default(),
             orb_radius,
             locked,
@@ -2610,6 +2826,10 @@ fn main() -> windows::core::Result<()> {
             drag_start: (0, 0),
             drag_origin: (pos_x, pos_y),
             drag_radius: orb_radius,
+            drag_from_orb: false,
+            resize_hit: 0,
+            resize_start_rect: (0, 0, 0, 0),
+            resize_start_scale: 1.0,
             copied_at: None,
             root_dir: nyx_root(),
             shared: Arc::new(Mutex::new(Shared {
